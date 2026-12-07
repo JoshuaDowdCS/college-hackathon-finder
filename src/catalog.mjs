@@ -35,6 +35,7 @@ export async function editions(db, filters) {
   const args = [];
   const clauses = [];
   if (filters.scope !== 'all') clauses.push('coalesce(ends_on, starts_on, current_date) >= current_date');
+  if (filters.upcoming) clauses.push('starts_on >= current_date');
   if (filters.q) clauses.push(`(search_document @@ websearch_to_tsquery('english',$${args.push(filters.q)})
     OR to_tsvector('english', array_to_string(aliases,' ')) @@ websearch_to_tsquery('english',$${args.length}))`);
   for (const [field, column] of Object.entries({state:'state',format:'format',verification:'verification',status:'effective_status'})) {
@@ -49,9 +50,12 @@ export async function editions(db, filters) {
     deadline: `${datedDeadline("'open','upcoming','recheck'")}, starts_on NULLS LAST`,
     event: 'starts_on NULLS LAST',
   }[filters.sort];
+  const evidenceColumns = filters.includeEvidence
+    ? ',deadline_at,time_zone,organizer_url,application_url,sources'
+    : '';
   const { rows } = await db.query(`
     WITH visible AS (SELECT *, ${statusSql} AS effective_status FROM catalog.editions)
-    SELECT id,name,campus,state,city,format,verification,effective_status,deadline_at,time_zone,
+    SELECT id,name,campus,state,city,format,verification,effective_status${evidenceColumns},
       starts_on::text,ends_on::text,deadline_on::text
     FROM visible ${clauses.length ? 'WHERE '+clauses.join(' AND ') : ''}
     ORDER BY ${order},name,id LIMIT 25 OFFSET $${args.push((filters.page-1)*24)}`, args);

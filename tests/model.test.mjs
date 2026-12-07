@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { parseMlh } from '../scripts/adapters/mlh.mjs';
 import { editionModel, publicUrl } from '../src/model.mjs';
 import { fixtureEdition } from '../fixtures/edition.mjs';
+import { editions, options } from '../src/catalog.mjs';
 
 test('MLH adapter returns only discovery leads and detects missing or empty data', async () => {
   const leads = parseMlh(await readFile(new URL('../fixtures/mlh.html', import.meta.url),'utf8'));
@@ -13,6 +14,21 @@ test('MLH adapter returns only discovery leads and detects missing or empty data
   assert.equal('verification' in leads[0],false);
   assert.throws(() => parseMlh('<html></html>'),/absent/);
   assert.throws(() => parseMlh('<script data-page="app" type="application/json">{"props":{"upcomingEvents":[]}}</script>'),/count/);
+});
+test('upcoming catalog query uses shared status logic and only selects verified future editions', async () => {
+  let sql = '';
+  let bindings = [];
+  const db = {query:async (statement,args) => {
+    sql = statement;
+    bindings = args;
+    return {rows:[]};
+  }};
+  await editions(db,{...options({verification:'verified',sort:'event'}),upcoming:true,includeEvidence:true});
+  assert.match(sql,/starts_on >= current_date/);
+  assert.match(sql,/verification=\$1/);
+  assert.match(sql,/effective_status/);
+  assert.match(sql,/deadline_at,time_zone,organizer_url,application_url,sources/);
+  assert.ok(bindings.includes('verified'));
 });
 test('publication accepts only public fields, official claims and HTTPS URLs', () => {
   const record = fixtureEdition();
