@@ -1,0 +1,39 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: finder_test
+        ports: ['55442:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Database migrations and least-privilege flow
+        run: |
+          source scripts/fixture-env.sh
+          export CATALOG_OWNER_URL="$FINDER_TEST_OWNER_URL"
+          export RESEARCH_DATABASE_URL="$FINDER_TEST_OWNER_URL"
+          node scripts/migrate.mjs catalog
+          node scripts/migrate.mjs catalog
+          node scripts/migrate.mjs research
+          node scripts/migrate.mjs research
+          psql "$FINDER_TEST_OWNER_URL" -v ON_ERROR_STOP=1 -f scripts/test-db.sql -f db/roles.sql
+          npm test
+      - name: Scheduler and quota gate
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'scheduler_test.py' -v
+      - name: Worker build
+        run: npx wrangler deploy --env staging --dry-run

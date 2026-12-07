@@ -1,0 +1,62 @@
+name: Reviewed Worker release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: finder-release
+  cancel-in-progress: false
+jobs:
+  staging:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: mkdir -p .wrangler
+      - name: Configure Worker
+        run: node scripts/worker-config.mjs staging
+        env:
+          CATALOG_HYPERDRIVE_ID: ${{ vars.CATALOG_HYPERDRIVE_ID }}
+          INTAKE_HYPERDRIVE_ID: ${{ vars.INTAKE_HYPERDRIVE_ID }}
+          SITE_ORIGIN: ${{ vars.SITE_ORIGIN }}
+      - name: Deploy staging
+        run: npx wrangler deploy --config .wrangler/release.json --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - run: node scripts/smoke.mjs
+        env:
+          SITE_ORIGIN: ${{ vars.SITE_ORIGIN }}
+  production:
+    needs: staging
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: mkdir -p .wrangler
+      - name: Configure Worker
+        run: node scripts/worker-config.mjs production
+        env:
+          CATALOG_HYPERDRIVE_ID: ${{ vars.CATALOG_HYPERDRIVE_ID }}
+          INTAKE_HYPERDRIVE_ID: ${{ vars.INTAKE_HYPERDRIVE_ID }}
+          SITE_ORIGIN: ${{ vars.SITE_ORIGIN }}
+      - name: Deploy production
+        run: npx wrangler deploy --config .wrangler/release.json --env production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - run: node scripts/smoke.mjs
+        env:
+          SITE_ORIGIN: ${{ vars.SITE_ORIGIN }}
