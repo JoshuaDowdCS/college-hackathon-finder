@@ -84,6 +84,10 @@ test('publication, recovery, search, statuses, detail, sitemap and private repor
       await writeFile(reviewed,JSON.stringify([{edition:updated,reason:'Organizer confirmed an extension',
         source_url:updated.organizer_url,report_fingerprint:fingerprint}]));
       run('scripts/reviewed.mjs',reviewed);
+      run('scripts/reviewed.mjs',reviewed);
+      await writeFile(reviewed,JSON.stringify([{edition:{...updated,name:'An unrelated second revision'},
+        reason:'This is a separate change',source_url:updated.organizer_url,report_fingerprint:fingerprint}]));
+      assert.throws(() => run('scripts/reviewed.mjs',reviewed),/Report already resolved/);
       await database(toolEnv.RESEARCH_DATABASE_URL,async db => {
         assert.equal((await db.query('SELECT state FROM research.report_queue WHERE fingerprint=$1',[fingerprint])).rows[0].state,'verified');
         assert.equal((await db.query('SELECT count(*)::int AS count FROM research.audit WHERE report_fingerprint=$1',[fingerprint])).rows[0].count,1);

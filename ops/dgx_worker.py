@@ -33,7 +33,7 @@ if ! ollama list >/dev/null 2>&1; then
     tail -c 1600 /tmp/ollama.log >&2
     exit 1
 fi
-timeout 120 ollama run "$2:$3" --format json --nowordwrap
+timeout --kill-after=5s 120 ollama run "$2:$3" --format json --nowordwrap
 ollama ps | grep -q 'GPU' || exit 1
 """
 
