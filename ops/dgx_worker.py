@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from scheduler import public_url
@@ -64,6 +64,9 @@ def select_gpu(config):
         sample = subprocess.run([collector, "--check"], check=True, capture_output=True,
                                 timeout=20, text=True).stdout
         stats = json.loads(sample)
+        checked = datetime.fromisoformat(stats["timestamp"].replace("Z", "+00:00"))
+        if not 0 <= (datetime.now(timezone.utc)-checked).total_seconds() <= 60:
+            return None
         idle = [gpu["id"] for gpu in stats["gpus"] if gpu["used"] == 0
                 and gpu["utilization"] == 0 and gpu["capacity"] >= 20 * 1024**3
                 and type(gpu["id"]) is int]
@@ -129,13 +132,12 @@ def run(config, gpu, packet):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--live-gpu", type=int)
     args = parser.parse_args()
     started = time.monotonic()
     try:
         packet = json.loads(sys.stdin.read(1000000))
         config = json.loads(args.config.read_text())
-        gpu = args.live_gpu if args.live_gpu is not None else select_gpu(config)
+        gpu = select_gpu(config)
         result = (run(config, gpu, packet) if gpu is not None else
                   {"status": "unavailable", "next_action": "Recheck availability at the next batch"})
     except (OSError, TypeError, ValueError, KeyError, subprocess.SubprocessError) as error:

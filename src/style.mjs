@@ -30,6 +30,7 @@ time { font-variant-numeric: tabular-nums; }
 .wrapper { width: min(100% - clamp(2rem, 8vw, 7rem), 72rem); margin-inline: auto; }
 .skip { position: absolute; left: 1rem; top: -10rem; color: white; background: var(--green-dark); padding: .65rem 1rem; z-index: 2; }
 .skip:focus { top: 1rem; }
+#search-loading:empty { margin: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .site-header, .site-footer { background: var(--surface); }
 .site-header { border-bottom: 1px solid var(--line); }

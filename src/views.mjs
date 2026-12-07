@@ -165,7 +165,7 @@ export function directory({ filters, rows, more, stale = false }) {
         </label>
         <button class="button" type="submit">Search</button>
       </div>
-      <p id="search-loading" role="status" hidden>Loading search results…</p>
+      <p id="search-loading" role="status"></p>
       <details class="filter-panel" ${active ? html`open` : ''}>
         <summary>Filters${active ? html` <span class="active-count">${active} active</span>` : ''}</summary>
         <fieldset class="filters">

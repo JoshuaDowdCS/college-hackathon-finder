@@ -48,8 +48,8 @@ app.use('*', async (c, next) => {
 app.get('/style.css', c => c.text(css, 200, {'Content-Type':'text/css; charset=UTF-8', 'Cache-Control':'public, max-age=3600'}));
 const searchScript = `const loading = document.querySelector('#search-loading');
 if (loading) {
-  document.querySelector('.search-form').addEventListener('submit', () => { loading.hidden = false; });
-  window.addEventListener('pageshow', () => { loading.hidden = true; });
+  document.querySelector('.search-form').addEventListener('submit', () => { loading.textContent = "Loading search results…"; });
+  window.addEventListener('pageshow', () => { loading.textContent = ""; });
 }`;
 app.get('/search.js', c => c.text(searchScript,200,{'Content-Type':'text/javascript; charset=UTF-8','Cache-Control':'public, max-age=3600'}));
 app.get('/healthz', c => withDb(c,'read',async db => c.json(
