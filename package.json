@@ -1,0 +1,27 @@
+{
+  "name": "college-hackathon-finder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "dev": "node --env-file-if-exists=.env src/dev.mjs",
+    "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",
+    "research": "node --env-file-if-exists=.env scripts/research.mjs",
+    "publish": "node --env-file-if-exists=.env scripts/publish.mjs",
+    "build": "wrangler deploy --env staging --dry-run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.23",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  },
+  "license": "MIT"
+}
