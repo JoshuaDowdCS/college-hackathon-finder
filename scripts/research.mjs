@@ -1,3 +1,4 @@
+import { normalizeSource } from '../src/source-url.mjs';
 import { parseArgs } from 'node:util';
 import { database } from './db.mjs';
 
@@ -6,15 +7,6 @@ const { positionals: [command, id], values } = parseArgs({ allowPositionals: tru
   event: { type:'string' }, type: { type:'string' }, status: {type:'string'}, since: {type:'string'},
   source: {type:'string'}, limit:{type:'string'}, offset:{type:'string'},
 }});
-export function normalizeSource(value) {
-  const url = new URL(value);
-  url.hash = '';
-  for (const key of [...url.searchParams.keys()]) {
-    if (key.startsWith('utm_') || key === 'fbclid') url.searchParams.delete(key);
-  }
-  url.searchParams.sort();
-  return url.href;
-}
 const output = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   if (command === 'get' && id) {
     const { rows } = await db.query('SELECT id,record_type,campus_id,event_id,state,title,aliases,notes,source_url,status,checked_at,details FROM research.records WHERE id=$1', [id]);

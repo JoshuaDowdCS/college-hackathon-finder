@@ -13,5 +13,5 @@ for (const step of steps) {
   try { results[step] = {...JSON.parse(run.stdout),ok:run.status===0}; }
   catch { results[step] = {ok:false}; }
 }
-console.log(JSON.stringify(results));
-if (Object.values(results).some(step => step.ok === false)) process.exitCode = 1;
+const ok = !Object.values(results).some(step => step.ok === false);
+console.log(JSON.stringify({ok,steps:results}));

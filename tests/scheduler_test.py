@@ -226,6 +226,17 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(workers[0]["checkpoint"]["state"], "running")
         self.assertEqual(workers[0]["progress"]["commit"], "fixture-checkpoint")
 
+    def test_corrupt_progress_keeps_checkpoint_and_independent_worker(self):
+        self.backlog(task("report-" + "a" * 64), task("local-task", backend="local"))
+        checkpoint = self.private / "checkpoints" / ("report-" + "a" * 64 + ".json")
+        atomic_json(checkpoint, {"revision": 1, "state": "retry", "next_action": "Resume review"})
+        checkpoint.with_suffix(".progress.json").write_text("{")
+        self.assertEqual(self.tick(), "ran")
+        workers = [packet for kind, packet in self.calls if kind == "hosted"]
+        self.assertEqual(workers[0]["checkpoint"]["next_action"], "Resume review")
+        self.assertEqual(workers[0]["progress"], {})
+        self.assertIn("local", self.kinds())
+
     def test_invalid_steering_disables_ai_and_keeps_refresh(self):
         self.backlog(task("a"), task("b", backend="local"))
         (self.root / "CONTROL.md").write_text("bad steering")

@@ -42,9 +42,11 @@ export async function editions(db, filters) {
   }
   if (filters.from) clauses.push(`coalesce(ends_on,starts_on) >= $${args.push(filters.from)}::date`);
   if (filters.to) clauses.push(`starts_on <= $${args.push(filters.to)}::date`);
+  const datedDeadline = statuses => `CASE WHEN effective_status IN (${statuses}) THEN deadline_on END NULLS LAST,
+    CASE WHEN effective_status IN (${statuses}) THEN deadline_at END NULLS LAST`;
   const order = {
-    open: "(effective_status='open') DESC, CASE WHEN effective_status='open' THEN deadline_on END NULLS LAST, starts_on NULLS LAST",
-    deadline: "CASE WHEN effective_status IN ('open','upcoming','recheck') THEN deadline_on END NULLS LAST, starts_on NULLS LAST",
+    open: `(effective_status='open') DESC, ${datedDeadline("'open'")}, starts_on NULLS LAST`,
+    deadline: `${datedDeadline("'open','upcoming','recheck'")}, starts_on NULLS LAST`,
     event: 'starts_on NULLS LAST',
   }[filters.sort];
   const { rows } = await db.query(`

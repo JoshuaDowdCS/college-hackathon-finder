@@ -73,6 +73,7 @@ export function layout({ title = siteName, description = descriptionDefault, can
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary">
   <link rel="stylesheet" href="/style.css">
+  <script src="/search.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -139,7 +140,7 @@ function eventCard(row) {
   </article></li>`;
 }
 
-export function directory({ filters, rows, more }) {
+export function directory({ filters, rows, more, stale = false }) {
   const fields = ['state','format','verification','status','from','to','scope'];
   const active = fields.filter(field => filters[field]).length;
   const narrowed = active > 0 || Boolean(filters.q);
@@ -156,6 +157,7 @@ export function directory({ filters, rows, more }) {
     </div>
   </section>
   <div class="wrapper directory">
+    ${stale ? html`<p class="notice">The catalog refresh is delayed. Check organizers for recent changes.</p>` : ''}
     <form class="search-form" method="get" action="/" aria-label="Find hackathons">
       <div class="search-line">
         <label class="field search-field" for="query">Search events and schools
@@ -163,6 +165,7 @@ export function directory({ filters, rows, more }) {
         </label>
         <button class="button" type="submit">Search</button>
       </div>
+      <p id="search-loading" role="status" hidden>Loading search results…</p>
       <details class="filter-panel" ${active ? html`open` : ''}>
         <summary>Filters${active ? html` <span class="active-count">${active} active</span>` : ''}</summary>
         <fieldset class="filters">

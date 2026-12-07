@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import app from '../src/app.mjs';
 import { database } from '../scripts/db.mjs';
 import { publishCatalog } from '../scripts/catalog-write.mjs';
@@ -54,6 +58,44 @@ test('publication, recovery, search, statuses, detail, sitemap and private repor
   });
   const directory = await (await get('/?scope=all')).text();
   assert.doesNotMatch(directory,/A newly reported fixture|Proposed later deadline/);
+  if (process.env.FINDER_TEST_RESEARCH_URL) {
+    const state = await mkdtemp(join(tmpdir(),'finder-test-'));
+    const toolEnv = {...process.env,FINDER_STATE_ROOT:state,REPORT_MODERATOR_URL:process.env.FINDER_TEST_MODERATOR_URL,
+      RESEARCH_DATABASE_URL:process.env.FINDER_TEST_RESEARCH_URL, CATALOG_PUBLISH_URL:process.env.FINDER_TEST_PUBLISH_URL };
+    const run = (script,...args) => execFileSync(process.execPath,[script,...args],{env:toolEnv,encoding:'utf8'});
+    try {
+      await database(toolEnv.RESEARCH_DATABASE_URL,db => db.query(
+        'TRUNCATE research.audit,research.records,research.reviewed_editions,research.report_queue'));
+      execFileSync('python3',['ops/scheduler.py','--state-root',state,'init']);
+      for (const id of [edition.id,stale.id,cancelled.id]) {
+        await report('/events/'+id+'/correction',{field:'event_status',proposed:'Recheck cancellation status',source_url:'https://fixturehacks.org/'});
+      }
+      assert.equal(JSON.parse(run('scripts/moderate.mjs')).fetched,5);
+      assert.equal(JSON.parse(run('scripts/moderate.mjs')).fetched,0);
+      assert.match(await readFile(join(state,'BACKLOG.md'),'utf8'),/recurring-correction-event-status/);
+      execFileSync('python3',['-c',"from pathlib import Path; import sys; from ops import scheduler; root=Path(sys.argv[1]); assert len(scheduler.task_queue(root,scheduler.control_data(root))) == 6",state],{
+        env:{...process.env,PYTHONPATH:join(process.cwd(),'ops')},
+      });
+      const {fingerprint} = await database(toolEnv.RESEARCH_DATABASE_URL,async db => (
+        await db.query("SELECT fingerprint FROM research.report_queue WHERE payload->>'field'='deadline'")
+      ).rows[0]);
+      const updated = {...edition, deadline_on:edition.starts_on};
+      const reviewed = join(state,'reviewed.json');
+      await writeFile(reviewed,JSON.stringify([{edition:updated,reason:'Organizer confirmed an extension',
+        source_url:updated.organizer_url,report_fingerprint:fingerprint}]));
+      run('scripts/reviewed.mjs',reviewed);
+      await database(toolEnv.RESEARCH_DATABASE_URL,async db => {
+        assert.equal((await db.query('SELECT state FROM research.report_queue WHERE fingerprint=$1',[fingerprint])).rows[0].state,'verified');
+        assert.equal((await db.query('SELECT count(*)::int AS count FROM research.audit WHERE report_fingerprint=$1',[fingerprint])).rows[0].count,1);
+      });
+      assert.equal(JSON.parse(run('scripts/publish.mjs')).changed,1);
+      assert.equal(JSON.parse(run('scripts/publish.mjs')).changed,0);
+      assert.equal((await database(owner,db => db.query('SELECT deadline_on::text FROM catalog.editions WHERE id=$1',[edition.id]))).rows[0].deadline_on,updated.deadline_on);
+    } finally {
+      await rm(state,{recursive:true,force:true});
+    }
+  }
+
   await assert.rejects(database(env.CATALOG_READ_URL,db=>db.query('SELECT * FROM intake.reports')), {code:'42501'});
   await assert.rejects(database(env.REPORT_INTAKE_URL,db=>db.query('SELECT * FROM intake.reports')), {code:'42501'});
 });

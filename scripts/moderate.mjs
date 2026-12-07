@@ -58,7 +58,7 @@ for (const row of result.pending) {
   });
 }
 for (const row of result.recurring) {
-  const id = `recurring-correction-${row.field}`;
+  const id = `recurring-correction-${row.field.replaceAll('_','-')}`;
   if (existing.has(id)) continue;
   backlog.tasks.push({
     id,title:`Investigate repeated ${row.field} corrections`,area:'verification',backend:'hosted',status:'ready',priority:25,revision:1,

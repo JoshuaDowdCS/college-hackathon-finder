@@ -50,6 +50,12 @@ export const editionModel = z.strictObject({
   const invalid = message => ctx.addIssue({ code: 'custom', message });
   if (record.ends_on && (!record.starts_on || record.ends_on < record.starts_on)) invalid('Invalid event dates');
   if (record.deadline_at && (!record.deadline_on || !record.time_zone)) invalid('Timed deadlines need a local date and time zone');
+  if (record.deadline_at && record.deadline_on && record.time_zone && timeZone.safeParse(record.time_zone).success) {
+    const localized = new Intl.DateTimeFormat('en-CA',{
+      timeZone:record.time_zone,year:'numeric',month:'2-digit',day:'2-digit',
+    }).format(new Date(record.deadline_at));
+    if (localized !== record.deadline_on) invalid('Timed deadline must agree with its local date');
+  }
   if (record.verification === 'verified' && (!record.starts_on || !evidence.has('dates') || !evidence.has('affiliation'))) {
     invalid('Verification requires a published date and official affiliation evidence');
   }

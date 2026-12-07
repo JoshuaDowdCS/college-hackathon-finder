@@ -21,7 +21,7 @@ from codex_quota import decide, read_rate_limits
 
 ROOT = Path(__file__).resolve().parents[1]
 INTERVAL = 6 * 60 * 60
-TASK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
+TASK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,99}\Z")
 CONTROL = {
     "pause_all_ai": False,
     "pause_hosted": False,
@@ -106,7 +106,11 @@ def log(root, event, **data):
 
 def checkpoint(root, task):
     path = root / ".private" / "checkpoints" / (task["id"] + ".json")
-    current = load_json(path, {})
+    try:
+        current = load_json(path, {})
+    except (OSError, ValueError) as error:
+        log(root, "worker-checkpoint-unreadable", task=task["id"], error=type(error).__name__)
+        current = {}
     if not isinstance(current, dict) or current.get("revision") != task["revision"]:
         return path, {}
     return path, current
@@ -115,9 +119,16 @@ def checkpoint(root, task):
 def public_url(raw):
     if not isinstance(raw, str) or not raw.isascii():
         return False
-    url = urlsplit(raw)
-    return (url.scheme == "https" and bool(url.hostname) and url.username is None
-            and "." in url.hostname and not url.hostname.endswith((".local", ".internal")))
+    try:
+        url = urlsplit(raw)
+        host = url.hostname or ""
+        return (url.scheme == "https" and url.username is None and url.password is None
+                and url.port is None and len(raw) <= 2048
+                and re.fullmatch(r"([a-z0-9-]+\.)+[a-z]{2,}", host) is not None
+                and not host.endswith((".localhost", ".local", ".internal", ".test",
+                                       ".invalid", ".example")))
+    except ValueError:
+        return False
 
 
 def task_queue(root, control):
@@ -248,7 +259,12 @@ def dispatch(root, config, now, quota_reader, hook):
                 log(root, "worker-skipped", task=task_id, reason=denied)
                 continue
             progress_path = path.with_suffix(".progress.json")
-            progress = load_json(progress_path, {})
+            try:
+                progress = load_json(progress_path, {})
+            except (OSError, ValueError) as error:
+                log(root, "worker-progress-unreadable", task=task_id,
+                    error=type(error).__name__)
+                progress = {}
             if not isinstance(progress, dict) or progress.get("revision") != task["revision"]:
                 progress = {}
             packet = {
@@ -327,8 +343,9 @@ def tick(root, now=time.time, quota_reader=read_rate_limits, hook=None):
         config = load_json(private / "scheduler.json", {})
         try:
             if "refresh" in config:
-                batch_hook(config["refresh"], root, 600, {"batch_started": started})
-                log(root, "refresh-complete")
+                outcome = batch_hook(config["refresh"], root, 600, {"batch_started": started})
+                event = "refresh-partial" if isinstance(outcome, dict) and outcome.get("ok") is False else "refresh-complete"
+                log(root, event, result=outcome)
             else:
                 log(root, "refresh-skipped", reason="no refresh hook configured")
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:

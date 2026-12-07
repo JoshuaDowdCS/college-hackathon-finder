@@ -5,6 +5,7 @@ import { html } from 'hono/html';
 import { Client } from 'pg';
 import { editions, edition, options } from './catalog.mjs';
 import { reportModel } from './model.mjs';
+import { normalizeSource } from './source-url.mjs';
 import { layout, directory, details, coverage, report, message } from './views.mjs';
 import { css } from './style.mjs';
 
@@ -26,6 +27,12 @@ async function withDb(c, kind, work) {
   }
 }
 
+async function freshness(db) {
+  const { rows: [row] } = await db.query("SELECT published_at FROM catalog.publication WHERE singleton");
+  const publishedAt = row?.published_at ?? null;
+  return { publishedAt, stale:!publishedAt || Date.now()-Number(new Date(publishedAt)) > 48*60*60*1000 };
+}
+
 function page(c, title, description, body, status = 200) {
   const canonical = new URL(new URL(c.req.url).pathname, c.env.SITE_ORIGIN ?? c.req.url).href;
   return c.html(layout({title, description, canonical, body}), status);
@@ -35,18 +42,21 @@ app.use('*', async (c, next) => {
   await next();
   c.header('X-Content-Type-Options','nosniff');
   c.header('Referrer-Policy','strict-origin-when-cross-origin');
-  c.header('Content-Security-Policy',"default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  c.header('Content-Security-Policy',"default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   if (c.env.NO_INDEX === 'true') c.header('X-Robots-Tag','noindex');
 });
 app.get('/style.css', c => c.text(css, 200, {'Content-Type':'text/css; charset=UTF-8', 'Cache-Control':'public, max-age=3600'}));
-app.get('/healthz', c => withDb(c, 'read', async db => {
-  const { rows: [row] } = await db.query("SELECT published_at FROM catalog.publication WHERE singleton");
-  const age = row ? Date.now()-Number(new Date(row.published_at)) : Infinity;
-  return c.json({ database:'ok', publishedAt:row?.published_at ?? null, stale:age>48*60*60*1000 },200,{'Cache-Control':'no-store'});
-}));
+const searchScript = `const loading = document.querySelector('#search-loading');
+if (loading) {
+  document.querySelector('.search-form').addEventListener('submit', () => { loading.hidden = false; });
+  window.addEventListener('pageshow', () => { loading.hidden = true; });
+}`;
+app.get('/search.js', c => c.text(searchScript,200,{'Content-Type':'text/javascript; charset=UTF-8','Cache-Control':'public, max-age=3600'}));
+app.get('/healthz', c => withDb(c,'read',async db => c.json(
+  {database:'ok',...await freshness(db)},200,{'Cache-Control':'no-store'})));
 app.get('/', async c => {
   const filters = options(c.req.query());
-  const result = await withDb(c, 'read', db => editions(db, filters));
+  const result = await withDb(c, 'read', async db => ({...await editions(db,filters),...await freshness(db)}));
   return page(c,'College Hackathon Finder','Find U.S. college hackathons and check application deadlines.',directory({filters,...result}));
 });
 app.get('/events/:id', async c => {
@@ -117,14 +127,9 @@ async function sendReport(c, kind, editing, submitted) {
     ? {kind,edition:id,field:data.field,proposed:data.proposed,source_url:data.source_url}
     : {kind,name:data.name,campus:data.campus,source_url:data.source_url});
   if (!submission.success) return form({error:'Check the required fields and enter a public HTTPS source URL.'},400);
-  const source = new URL(submission.data.source_url);
-  source.hash = '';
-  for (const key of [...source.searchParams.keys()]) {
-    if (key.startsWith('utm_') || key === 'fbclid') source.searchParams.delete(key);
-  }
-  source.searchParams.sort();
-  submission.data.source_url = source.href;
-  const fingerprint = createHash('sha256').update(JSON.stringify(submission.data).toLowerCase()).digest('hex');
+  submission.data.source_url = normalizeSource(submission.data.source_url);
+  const identity = Object.entries(submission.data).map(([key,value]) => [key,key==='source_url' ? value : value.toLowerCase()]);
+  const fingerprint = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   await withDb(c,'intake', db => db.query(`INSERT INTO intake.reports (fingerprint,kind,payload)
     VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,[fingerprint,kind,JSON.stringify(submission.data)]));
   return form({success:true},202);

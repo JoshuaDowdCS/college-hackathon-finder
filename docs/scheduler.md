@@ -111,3 +111,19 @@ The tests use simulated workers and clocks. They exercise missed ticks,
 overlap, the cutoff and missing or stale readings, deterministic work during
 skips, local proposals and unavailability, saved steering and resumption,
 additional hosted quota checks, and interrupted checkpoint recovery.
+
+## Pilot a local worker
+
+`ops/dgx_worker.py` reads a task packet on stdin and a separate private config.
+It expects an SSH host alias, an immutable container image digest, an existing
+read-only model volume, a model name and tag with its manifest SHA-256, and the
+absolute path to the local host-stat collector. Use keys `ssh_host`, `image`,
+`volume`, `model`, `tag`, `manifest` and `collector`.
+
+The launcher checks current availability and checks for zero GPU activity again
+inside the container. It uses one GPU, no external container network, no host
+ports and a read-only model volume. It does inference over the supplied excerpts
+and sends proposals back over SSH. It never fetches user-submitted links. Check
+cited facts and unknown fields against manually reviewed organizer examples
+before enabling the hook. Keep a pilot with attribution or accuracy failures
+out of the active scheduler configuration.

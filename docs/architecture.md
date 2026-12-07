@@ -54,3 +54,19 @@ npm run --silent research -- get edition-hacktech-2027
 Other filters are `--event`, `--state`, `--source`, `--status`, `--since` and
 `--offset`. Archive records have stable IDs, sources and timestamps.
 Keep original captures and untrusted report text in ignored private storage.
+
+## Review queue changes and archive notes
+
+The reviewed import accepts a JSON array. Each entry has an `edition`, an
+optional IPEDS `campus_id`, a `source_url` included in the edition evidence,
+and a human-readable `reason`. To verify a pending report in the same private
+transaction, add its `report_fingerprint`. Review the resulting audit before
+publishing. To close an unsubstantiated report, run
+`node --env-file=.env scripts/close-report.mjs <fingerprint> '<reason>'`.
+
+Use `scripts/archive-note.mjs` for private decision, checkpoint, search and run
+notes. Each file is a JSON array of records with stable `id`, `record_type`,
+`title`, `notes`, `status`, and ISO `checked_at`. Add `source_url`, `campus_id`,
+`event_id`, `state` and `details` when available. Campus checks distinguish
+`found`, `nothing-found`, `failed` and `interrupted`. Add search queries and
+scope to details so later runs can resume from known evidence.

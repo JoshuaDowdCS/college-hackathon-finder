@@ -26,7 +26,8 @@ jobs:
         run: |
           source scripts/fixture-env.sh
           export CATALOG_OWNER_URL="$FINDER_TEST_OWNER_URL"
-          export RESEARCH_DATABASE_URL="$FINDER_TEST_OWNER_URL"
+          export RESEARCH_DATABASE_URL="$FINDER_TEST_RESEARCH_URL"
+          psql "$FINDER_TEST_OWNER_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE finder_research_test"
           node scripts/migrate.mjs catalog
           node scripts/migrate.mjs catalog
           node scripts/migrate.mjs research
