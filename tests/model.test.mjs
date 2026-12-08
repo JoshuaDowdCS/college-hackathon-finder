@@ -35,6 +35,8 @@ test('explicit CLI dates must be valid and ordered', () => {
   for (const args of [
     ['--from'],
     ['--through','2020-02-30'],
+    ['--from','0000-01-01'],
+    ['--through','0000-02-29'],
     ['--from','2020-02-02','--through','2020-02-01'],
   ]) {
     const result = spawnSync(process.execPath,['scripts/upcoming.mjs',...args],{

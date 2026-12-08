@@ -12,7 +12,7 @@ while (args.length) {
   if (arg === '--from' || arg === '--through') {
     const key = arg === '--from' ? 'from' : 'to';
     const value = args.shift();
-    if (!value || Object.hasOwn(dates,key)) throw new Error(usage);
+    if (!value || value.startsWith('0000-') || Object.hasOwn(dates,key)) throw new Error(usage);
     dates[key] = value;
   } else if (arg.startsWith('--')) {
     throw new Error(usage);
