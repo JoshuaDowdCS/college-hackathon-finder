@@ -103,6 +103,7 @@ class SchedulerTests(unittest.TestCase):
         self.reading = reading()
         self.local_status = "complete"
         self.refresh_down = False
+        self.refresh_partial = False
 
     def backlog(self, *tasks):
         markdown(self.root / "BACKLOG.md", {"tasks": list(tasks)})
@@ -120,6 +121,8 @@ class SchedulerTests(unittest.TestCase):
         if kind == "refresh":
             if self.refresh_down:
                 raise RuntimeError("feed down")
+            if self.refresh_partial:
+                return {"ok": False, "refreshed": 1, "failed": 1}
             return {"refreshed": 1}
         if kind == "evidence":
             return {"records": [{"id": "checked-edition"}]}
@@ -133,6 +136,38 @@ class SchedulerTests(unittest.TestCase):
 
     def kinds(self):
         return [kind for kind, _ in self.calls]
+
+    def events(self):
+        return [json.loads(line[2:]) for line in (self.root / "RUNLOG.md").read_text().splitlines()
+                if line.startswith("- ")]
+
+    def test_partial_refresh_logs_partial_and_still_dispatches_worker(self):
+        self.refresh_partial = True
+        self.backlog(task("partial-refresh"))
+
+        self.assertEqual(self.tick(), "ran")
+
+        self.assertEqual(self.kinds(), ["refresh", "evidence", "hosted"])
+        entries = self.events()
+        event_names = [entry["event"] for entry in entries]
+        self.assertEqual(event_names, ["batch-started", "refresh-partial", "worker-started",
+                                      "worker-finished", "batch-finished"])
+        self.assertEqual(entries[1]["result"], {"ok": False, "refreshed": 1, "failed": 1})
+        self.assertEqual(entries[2]["task"], "partial-refresh")
+
+    def test_refresh_exception_logs_failure_and_still_dispatches_worker(self):
+        self.refresh_down = True
+        self.backlog(task("failed-refresh"))
+
+        self.assertEqual(self.tick(), "ran")
+
+        self.assertEqual(self.kinds(), ["refresh", "evidence", "hosted"])
+        entries = self.events()
+        event_names = [entry["event"] for entry in entries]
+        self.assertEqual(event_names, ["batch-started", "refresh-failed", "worker-started",
+                                      "worker-finished", "batch-finished"])
+        self.assertEqual(entries[1]["error"], "RuntimeError")
+        self.assertEqual(entries[2]["task"], "failed-refresh")
 
     def test_due_lock_and_only_one_batch_after_downtime(self):
         with (self.private / "scheduler.lock").open("a") as held_lock:

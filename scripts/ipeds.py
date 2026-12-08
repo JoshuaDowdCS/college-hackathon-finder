@@ -9,6 +9,14 @@ STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA 
 LEVELS = {"1": "four-year", "2": "two-year", "3": "less-than-two-year"}
 
 year = int(sys.argv[2])
+
+def coordinate(value, limit):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if -limit <= number <= limit else None
+
 with zipfile.ZipFile(sys.argv[1]) as archive:
     name = next(name for name in archive.namelist() if name.lower() == f"hd{year}.csv")
     raw = archive.read(name)
@@ -19,7 +27,9 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     rows = [
         {"id": row["UNITID"], "name": row["INSTNM"], "state": row["STABBR"],
          "institution_type": LEVELS.get(row["ICLEVEL"], "other"), "dataset_year": year,
-         "homepage": row["WEBADDR"] or None}
+         "homepage": row["WEBADDR"] or None,
+         "latitude": coordinate(row.get("LATITUDE"), 90),
+         "longitude": coordinate(row.get("LONGITUD"), 180)}
         for row in csv.DictReader(io.StringIO(source))
         if row["STABBR"] in STATES and row["CYACTIVE"] == "1"
     ]

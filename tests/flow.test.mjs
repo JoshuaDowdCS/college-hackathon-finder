@@ -137,3 +137,39 @@ test('verified CLI start-date windows and directory timed deadlines', {skip: !pr
     ['last-in-window','after-window']);
   assert.equal(upcoming('Timed Fixture')[0].deadline,timed.deadline_at);
 });
+
+test('upcoming CLI includes only dated automated leads when requested', {
+  skip: !process.env.FINDER_TEST_OWNER_URL || !process.env.FINDER_TEST_RESEARCH_URL,
+}, async () => {
+  const research = process.env.FINDER_TEST_RESEARCH_URL;
+  const ids = ['fixture-auto-dated', 'fixture-auto-undated', 'fixture-manual', 'fixture-report', 'fixture-withdrawn'];
+  try {
+    await database(research, db => db.query(`
+      INSERT INTO research.records (id,record_type,title,source_url,status,checked_at,details,discovery_source_id)
+      VALUES
+        ($1,'lead','Provenance Fixture','https://calendar.example.org/dated','unresolved','2026-01-01T00:00:00.000002Z','{"startsOn":"2020-02-02"}','fixture-auto'),
+        ($2,'lead','Provenance Fixture','https://calendar.example.org/undated','unresolved','2026-01-01T00:00:00.000001Z','{}','fixture-auto'),
+        ($3,'lead','Provenance Fixture','https://calendar.example.org/manual','unresolved',now(),'{"startsOn":"2020-02-02"}',NULL),
+        ($4,'lead','Provenance Fixture','https://calendar.example.org/report','pending',now(),'{"startsOn":"2020-02-02"}',NULL),
+        ($5,'lead','Provenance Fixture','https://calendar.example.org/canceled','withdrawn',now(),'{"startsOn":"2020-02-02"}','fixture-auto')
+    `, ids));
+
+    const { allUpcomingAutoDiscoveredLeads } = await import('../scripts/upcoming-leads.mjs');
+    const page = await database(research, db => allUpcomingAutoDiscoveredLeads(db,'Provenance Fixture',{batchSize:1}));
+    assert.deepEqual(page.rows.map(row => row.id),ids.slice(0,2));
+
+    const output = JSON.parse(execFileSync(process.execPath,[
+      'scripts/upcoming.mjs','--include-leads','--through','2020-02-02','Provenance Fixture',
+    ],{
+      env:{...process.env,CATALOG_READ_URL:process.env.FINDER_TEST_READ_URL,RESEARCH_DATABASE_URL:research},
+      encoding:'utf8',
+    }));
+    assert.deepEqual(output.events,[]);
+    assert.equal(output.discovery.counts.undatedArchiveLeads,1);
+    assert.deepEqual(output.discovery.leadCandidates.map(lead => lead.id),[ids[0]]);
+    assert.equal(output.discovery.window.from,null);
+    assert.equal(output.discovery.window.through,'2020-02-02');
+  } finally {
+    await database(research, db => db.query('DELETE FROM research.records WHERE id=ANY($1::text[])',[ids]));
+  }
+});

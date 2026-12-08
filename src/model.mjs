@@ -6,7 +6,12 @@ const date = z.iso.date();
 const timestamp = z.iso.datetime({ offset: true });
 
 export const publicUrl = z.string().max(2048).url().refine(value => {
-  const url = new URL(value);
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
   return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
     /^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(url.hostname) &&
     !/\.(local|internal|localhost|test|invalid|example)$/i.test(url.hostname);

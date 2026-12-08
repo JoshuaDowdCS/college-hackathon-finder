@@ -1,0 +1,135 @@
+import { normalizeSource } from '../src/source-url.mjs';
+import { transaction } from './db.mjs';
+
+export function interleaveSourceFamilies(families) {
+  if (!Array.isArray(families) || families.some(family => !Array.isArray(family))) {
+    throw new TypeError('Discovery source families must be arrays');
+  }
+  const result = [];
+  const longest = Math.max(0, ...families.map(family => family.length));
+  for (let index = 0; index < longest; index += 1) {
+    for (const family of families) if (index < family.length) result.push(family[index]);
+  }
+  return result;
+}
+
+async function fetchSource(source) {
+  const attemptedAt = new Date();
+  try {
+    const data = await source.fetchLeads();
+    if (data && !Array.isArray(data) && data.unsupported === true) {
+      return { source, attemptedAt, status: 'unsupported', error: 'unsupported' };
+    }
+    const { leads, withdrawnIds = [] } = Array.isArray(data) ? { leads: data } : data;
+    const validId = id => typeof id === 'string' && id.startsWith(source.id + '-');
+    if (!Array.isArray(leads) || !Array.isArray(withdrawnIds) ||
+        !leads.every(lead => validId(lead?.id)) || !withdrawnIds.every(validId)) {
+      throw new Error('Discovery adapter returned invalid updates');
+    }
+    if (leads.length === 0 && withdrawnIds.length === 0 && !source.allowEmpty) {
+      throw new Error('Empty US discovery results');
+    }
+    const withdrawn = new Set(withdrawnIds);
+    const active = leads.filter(lead => !withdrawn.has(lead.id)).map(lead => ({
+      ...lead,
+      sourceUrl: normalizeSource(lead.sourceUrl ?? source.url),
+    }));
+    return { source, attemptedAt, leads: active, withdrawnIds: [...withdrawn], error: null };
+  } catch (error) {
+    return { source, attemptedAt, status: 'failed', error: String(error?.message ?? error).slice(0, 160) };
+  }
+}
+
+async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, error, status = 'ok' }) {
+  const sourceStatus = error === 'unsupported' ? 'unsupported' : error ? 'failed' : status;
+  return transaction(db, async () => {
+    const { rowCount } = await db.query(`
+      INSERT INTO research.source_health(id,last_attempt,last_success,consecutive_failures,error)
+      VALUES ($1,$2,CASE WHEN $4='ok' THEN $2::timestamptz END,
+        CASE WHEN $4='failed' THEN 1 ELSE 0 END,$3)
+      ON CONFLICT(id) DO UPDATE SET
+        last_attempt=EXCLUDED.last_attempt,
+        last_success=coalesce(EXCLUDED.last_success,source_health.last_success),
+        consecutive_failures=CASE WHEN $4='failed' THEN source_health.consecutive_failures+1 ELSE 0 END,
+        error=EXCLUDED.error
+      WHERE source_health.last_attempt <= EXCLUDED.last_attempt
+    `, [source.id, attemptedAt, error, sourceStatus]);
+
+    if (rowCount === 0) return { source: source.id, status: 'superseded', leads: 0 };
+    if (sourceStatus !== 'ok') return { source: source.id, status: sourceStatus, leads: 0 };
+
+    for (const lead of leads) {
+      await db.query(`
+        INSERT INTO research.records AS saved
+          (id,record_type,state,title,notes,source_url,status,checked_at,details,campus_id,aliases,discovery_source_id)
+        VALUES ($1,'lead',$2,$3,$4,$5,'unresolved',$6,$7,
+          (SELECT id FROM research.campuses WHERE id=$8),$9,$10)
+        ON CONFLICT(id) DO UPDATE SET
+          state=EXCLUDED.state, title=EXCLUDED.title, notes=EXCLUDED.notes, source_url=EXCLUDED.source_url,
+          checked_at=EXCLUDED.checked_at, details=saved.details || EXCLUDED.details, status=EXCLUDED.status,
+          campus_id=coalesce(EXCLUDED.campus_id,saved.campus_id),
+          aliases=coalesce(nullif(EXCLUDED.aliases,''),saved.aliases),
+          discovery_source_id=EXCLUDED.discovery_source_id
+        WHERE saved.record_type='lead' AND saved.status IN ('unresolved','withdrawn')
+          AND saved.checked_at <= EXCLUDED.checked_at
+      `, [
+        lead.id, lead.state, lead.title, lead.notes, lead.sourceUrl, attemptedAt,
+        JSON.stringify(lead.details), source.campusId ?? null, source.campusName ?? '', source.id,
+      ]);
+    }
+
+    let withdrawn = 0;
+    if (withdrawnIds.length) {
+      const result = await db.query(`
+        UPDATE research.records SET status='withdrawn', checked_at=$2
+        WHERE id=ANY($1::text[]) AND record_type='lead' AND status='unresolved' AND checked_at <= $2
+      `, [withdrawnIds, attemptedAt]);
+      withdrawn = result.rowCount;
+    }
+
+    return { source: source.id, status: 'ok', leads: leads.length, withdrawn };
+  });
+}
+
+export async function refreshSources(db, sources) {
+  const results = new Array(sources.length);
+  let cursor = 0;
+  let fatal = null;
+  let persistence = Promise.resolve();
+  const save = result => {
+    const current = persistence.then(async () => {
+      try {
+        results[result.index] = await recordSource(db, { ...result, error: result.error ?? (result.status === 'unsupported' ? 'unsupported' : null) });
+      } catch (error) {
+        if (!/^2[23][0-9A-Z]{3}$/.test(error?.code ?? '')) throw error;
+        results[result.index] = await recordSource(db, { ...result, error: `Invalid source data (${error.code})`, status: 'failed' });
+      }
+    });
+    persistence = current.catch(() => {});
+    return current;
+  };
+  await Promise.all(Array.from({ length: Math.min(4, sources.length) }, async () => {
+    for (;;) {
+      if (fatal) return;
+      const index = cursor++;
+      if (index >= sources.length) return;
+      try {
+        const result = await fetchSource(sources[index]);
+        if (fatal) return;
+        await save({ ...result, index });
+      } catch (error) {
+        fatal ??= error;
+        return;
+      }
+    }
+  }));
+  await persistence;
+  if (fatal) throw fatal;
+
+  const failures = results.filter(result => result.status === 'failed').length;
+  return {
+    status: failures === 0 ? 'ok' : failures === results.length ? 'failed' : 'partial',
+    leads: results.reduce((total, source) => total + source.leads, 0),
+    sources: results,
+  };
+}

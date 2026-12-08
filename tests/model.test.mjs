@@ -6,6 +6,8 @@ import { parseMlh } from '../scripts/adapters/mlh.mjs';
 import { editionModel, publicUrl } from '../src/model.mjs';
 import { fixtureEdition } from '../fixtures/edition.mjs';
 import { editions, options } from '../src/catalog.mjs';
+import { combineDiscovery } from '../scripts/discovery-results.mjs';
+import { allUpcomingAutoDiscoveredLeads, upcomingAutoDiscoveredLeads } from '../scripts/upcoming-leads.mjs';
 
 test('MLH adapter returns only discovery leads and detects missing or empty data', async () => {
   const leads = parseMlh(await readFile(new URL('../fixtures/mlh.html', import.meta.url),'utf8'));
@@ -45,6 +47,86 @@ test('explicit CLI dates must be valid and ordered', () => {
     assert.equal(result.status,1);
     assert.match(result.stderr,/Error: (Usage:|--from must be on or before --through)/);
   }
+});
+test('upcoming archive search filters to auto-discovered lead records', async () => {
+  let sql = '';
+  let bindings = [];
+  const db = {query:async (statement,args) => {
+    sql = statement;
+    bindings = args;
+    return {rows:[{id:'auto-lead',discovery_source_id:'refresh-fixture'}]};
+  }};
+  const result = await upcomingAutoDiscoveredLeads(db,'calendar hack');
+  assert.match(sql,/record_type='lead'/);
+  assert.match(sql,/status IN \('unresolved','pending'\)/);
+  assert.match(sql,/discovery_source_id IS NOT NULL/);
+  assert.match(sql,/document @@ websearch_to_tsquery/);
+  assert.match(sql,/ORDER BY checked_at DESC,id LIMIT \$2/);
+  assert.deepEqual(bindings,['calendar hack',501]);
+  assert.deepEqual(result,{rows:[{id:'auto-lead',discovery_source_id:'refresh-fixture'}],more:false,nextCursor:null});
+});
+test('upcoming archive iteration retrieves every lead through bounded deterministic keyset batches', async () => {
+  const all = Array.from({length:1001},(_,i) => ({id:`synthetic-${i}`,checked_at:new Date(1_800_000_000_000-i).toISOString()}));
+  const seen = [];
+  const db = {query:async (sql,args) => {
+    assert.match(sql,/ORDER BY checked_at DESC,id LIMIT/);
+    const limit = args.at(-1);
+    const cursorId = args.length > 1 ? args.at(-2) : null;
+    const cursor = cursorId ? all.findIndex(row => row.id === cursorId) : -1;
+    const page = all.slice(cursor + 1, cursor + 1 + limit);
+    seen.push(page.length);
+    return {rows:page};
+  }};
+  const result = await allUpcomingAutoDiscoveredLeads(db,'', {batchSize:400});
+  assert.equal(result.rows.length,1001);
+  assert.equal(result.rows[1000].id,'synthetic-1000');
+  assert.deepEqual(seen,[401,401,201]);
+  assert.equal(result.more,false);
+});
+test('upcoming archive keyset keeps ascending IDs with tied checked timestamps', async () => {
+  const checkedAt = '2027-01-01T00:00:00.000Z';
+  const all = Array.from({length:7},(_,i) => ({id:`tied-${String(i).padStart(2,'0')}`,checked_at:checkedAt}));
+  const db = {query:async (sql,args) => {
+    if (args.length > 1) {
+      assert.match(sql,/checked_at < \$1::timestamptz OR\s*\(checked_at = \$1::timestamptz AND id > \$2::text\)/);
+    }
+    const limit = args.at(-1);
+    const cursorId = args.length > 1 ? args.at(-2) : null;
+    const cursor = cursorId ? all.findIndex(row => row.id === cursorId) : -1;
+    return {rows:all.slice(cursor + 1,cursor + 1 + limit)};
+  }};
+  const result = await allUpcomingAutoDiscoveredLeads(db,'',{batchSize:2});
+  assert.deepEqual(result.rows.map(row => row.id),all.map(row => row.id));
+  assert.equal(result.more,false);
+});
+test('discovery results scope dated leads, label undated leads and deduplicate exact URL/date matches', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-example',verification:'verified',name:'Example Hack',startsOn:'2027-02-01',organizer:'https://official.example.org/hack/',application:null,sources:[]}],
+    archiveLeads:[
+      {id:'duplicate',title:'Example Hack',source_url:'https://directory.example.org/',notes:'',details:{directoryStart:'2027-02-01T09:00:00Z',organizerCandidate:'https://official.example.org/hack/'}},
+      {id:'source-duplicate',title:'Example Hack',source_url:'https://official.example.org/hack/',notes:'',details:{directoryStart:'2027-02-01T09:00:00Z',organizerCandidate:'https://official.example.org/'}},
+      {id:'dated-lead',title:'Other Hack',source_url:'https://directory.example.org/',state:'CA',notes:'',details:{directoryStart:'2027-05-01T09:00:00Z',organizerCandidate:'https://localhack.org/'}},
+      {id:'undated',title:'Unknown Date',source_url:'https://directory.example.org/',notes:'',details:{}},
+      {id:'outside',title:'Later Hack',source_url:'https://directory.example.org/',notes:'',details:{directoryStart:'2027-07-01T09:00:00Z'}},
+    ],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.counts,{verified:1,archiveDatedLeads:3,undatedArchiveLeads:1,deduplicatedAgainstVerified:2,deduplicatedWithinLeads:0,distinctLeadCandidates:1,uniqueInWindow:2});
+  assert.equal(result.deduplicated[0].verifiedId,'verified-example');
+  assert.equal(result.leadCandidates[0].id,'dated-lead');
+  assert.equal(result.leadCandidates[0].kind,'archive-lead');
+});
+test('same-day feed records with different titles remain distinct', () => {
+  const result = combineDiscovery({
+    verified:[],
+    archiveLeads:[
+      {id:'feed-first',title:'Alpha Hack',source_url:'https://feeds.example.edu/calendar.ics',details:{startsOn:'2027-04-01',organizerCandidate:'https://alpha.example.edu/hack'}},
+      {id:'feed-second',title:'Beta Hack',source_url:'https://feeds.example.edu/calendar.ics',details:{startsOn:'2027-04-01',organizerCandidate:'https://beta.example.edu/hack'}},
+    ],
+    from:'2027-01-01',through:'2027-12-31',
+  });
+  assert.equal(result.counts.distinctLeadCandidates,2);
+  assert.deepEqual(result.leadCandidates.map(row => row.id),['feed-first','feed-second']);
 });
 test('publication accepts only public fields, official claims and HTTPS URLs', () => {
   const record = fixtureEdition();

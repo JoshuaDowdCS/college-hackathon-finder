@@ -1,0 +1,369 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { makeLocalistSource, parseLocalistPage } from '../scripts/adapters/localist.mjs';
+
+const origin = 'https://calendar.fixture.edu';
+const source = {
+  id: 'campus-fixture',
+  origin,
+  state: 'CA',
+  timeZone: 'America/Los_Angeles',
+  calendarDate: new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format,
+};
+const range = { start: '2027-01-01', end: '2028-01-01' };
+
+function listing(eventFields = {}, instanceFields = {}) {
+  return {
+    event: {
+      id: 51811580689261,
+      title: 'Campus Hackathon',
+      status: 'live',
+      url: 'https://fixturehacks.org/',
+      localist_url: `${origin}/event/campus-hackathon`,
+      geo: { city: 'Example City', state: 'CA', country: 'US' },
+      event_instances: [{
+        event_instance: {
+          start: '2027-01-03T02:00:00Z',
+          end: '2027-01-04T02:00:00Z',
+          all_day: false,
+          ...instanceFields,
+        },
+      }],
+      ...eventFields,
+    },
+  };
+}
+
+function response(events = [], current = 1, nextPage = null) {
+  return JSON.stringify({ events, page: { current, next_page: nextPage } });
+}
+
+function responseV22(events = [], current = 1, total = events.length) {
+  return JSON.stringify({ events, page: { current, size: events.length, total } });
+}
+
+test('Localist retains the calendar event, external organizer and local occurrence dates as a lead', () => {
+  const { leads } = parseLocalistPage(response([listing()]), source, range);
+  assert.deepEqual(leads.map(({ notes, ...lead }) => lead), [{
+    id: 'campus-fixture-51811580689261',
+    state: 'CA',
+    title: 'Campus Hackathon',
+    sourceUrl: `${origin}/event/campus-hackathon`,
+    details: {
+      startsOn: '2027-01-02',
+      endsOn: '2027-01-03',
+      location: 'Example City, CA',
+      organizerCandidate: 'https://fixturehacks.org/',
+    },
+  }]);
+});
+
+test('Localist metadata tags and keywords qualify generic dated events with bounded validation', () => {
+  const { leads } = parseLocalistPage(response([
+    listing({ id: 41, title: 'Student Innovation Challenge', tags: ['Student Life', 'Hackathon'] }),
+    listing({ id: 42, title: 'Campus Build Weekend', keywords: ['engineering', 'hack day'] }),
+    listing({ id: 43, title: 'Student Innovation Challenge', tags: ['student life'], keywords: ['awards'] }),
+    listing({ id: 44, title: 'Hackathon information session', tags: ['hackathon'] }),
+    listing({ id: 45, title: 'Student Innovation Challenge', tags: Array(33).fill('hackathon') }),
+    listing({ id: 46, title: 'Student Innovation Challenge', keywords: ['x'.repeat(81)] }),
+  ]), source, range);
+  assert.deepEqual(leads.map(lead => [lead.id, lead.title]), [
+    ['campus-fixture-41', 'Student Innovation Challenge'],
+    ['campus-fixture-42', 'Campus Build Weekend'],
+  ]);
+});
+
+test('Localist description_text qualifies clear event descriptions and rejects incidental/support copy', () => {
+  const { leads } = parseLocalistPage(response([
+    listing({ id: 61, title: 'Student Innovation Challenge', description_text: 'Join us for a student hackathon where teams build and present projects.' }),
+    listing({ id: 62, title: 'Student Innovation Challenge', description_text: 'The newsletter mentions a hackathon hosted by another campus.' }),
+    listing({ id: 63, title: 'Student Innovation Challenge', description_text: 'Hackathon information session: learn how to apply.' }),
+    listing({ id: 64, title: 'Student Innovation Challenge', description_text: 'Applications open for the annual hackathon competition.' }),
+    listing({ id: 65, title: 'Student Innovation Challenge', description_text: `${'x'.repeat(2_048)} Students compete in a hackathon.` }),
+    listing({ id: 66, title: 'Campus Hackathon', description_text: 'Workshop and applications information only.' }),
+  ]), source, range);
+  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-61', 'campus-fixture-66']);
+});
+
+test('Localist bounded custom-field strings qualify generic events but not unrelated or unsupported values', () => {
+  const { leads } = parseLocalistPage(response([
+    listing({ id: 51, title: 'Student Innovation Challenge', custom_fields: { program: 'Hackathon' } }),
+    listing({ id: 52, title: 'Student Innovation Challenge', custom_fields: { program: 'Career fair' } }),
+    listing({ id: 53, title: 'Student Innovation Challenge', custom_fields: {
+      nested: { program: 'Hackathon' }, oversized: 'hackathon'.padEnd(81, 'x'),
+    } }),
+    listing({ id: 55, title: 'Student Innovation Challenge', custom_fields: {
+      ...Object.fromEntries(Array.from({ length: 32 }, (_, index) => [`field_${index}`, 'unrelated'])),
+      final: 'Hackathon',
+    } }),
+    listing({ id: 54, title: 'Hackathon information session', custom_fields: { program: 'Hackathon' } }),
+  ]), source, range);
+  assert.deepEqual(leads.map(lead => [lead.id, lead.title]), [
+    ['campus-fixture-51', 'Student Innovation Challenge'],
+  ]);
+});
+
+test('Localist preserves date-only and explicit venue dates without inventing an end date', () => {
+  const { leads } = parseLocalistPage(response([
+    listing({ url: '' }, { start: '2027-01-03T00:00:00Z', end: null, all_day: true }),
+    listing({ id: 2, title: 'Mobile Application Hackathon' }, { start: '2027-03-13', end: '2027-03-14', all_day: true }),
+    listing({ id: 3, geo: { city: 'Boston', state: 'MA', country: 'US' } }, {
+      start: '2027-04-08T00:30:00-04:00', end: '2027-04-09T00:00:00-04:00',
+    }),
+  ]), source, range);
+  assert.deepEqual(leads.map(({ state, details }) => [state, details.startsOn, details.endsOn]), [
+    ['CA', '2027-01-03', null],
+    ['CA', '2027-03-13', '2027-03-14'],
+    ['MA', '2027-04-08', '2027-04-09'],
+  ]);
+  assert.equal(leads[0].details.organizerCandidate, `${origin}/event/campus-hackathon`);
+});
+
+test('Localist picks the earliest valid in-window occurrence and keeps only its bounds', () => {
+  const { leads } = parseLocalistPage(response([
+    listing({ event_instances: [
+      { event_instance: { start: 'unknown', end: null } },
+      { event_instance: { start: '2027-01-06', end: '2027-01-07' } },
+      { event_instance: { start: '2027-01-03T19:00:00-08:00', end: '2027-01-04T00:00:00-08:00' } },
+      { event_instance: { start: '2027-01-03T16:00:00-08:00', end: null } },
+    ] }),
+    listing({ id: 2, event_instances: [
+      { event_instance: { start: '2027-01-01T03:00:00Z', end: '2027-01-02' } },
+      { event_instance: { start: range.end, end: range.end } },
+      { event_instance: { start: range.start, end: '2027-01-02' } },
+    ] }),
+  ]), source, range);
+  assert.deepEqual(leads.map(({ details }) => [details.startsOn, details.endsOn]), [
+    ['2027-01-03', null],
+    ['2027-01-01', '2027-01-02'],
+  ]);
+});
+
+test('Localist distinguishes a valid empty page from a broken response and ignores entries outside scope', () => {
+  const empty = parseLocalistPage(response(), source, range);
+  assert.deepEqual(empty.leads, []);
+  assert.deepEqual(empty.withdrawnIds, []);
+  assert.throws(() => parseLocalistPage('{"events":[]}', source, range));
+  const { leads } = parseLocalistPage(response([
+    listing({ title: 'Hackathon information session' }),
+    listing({ title: 'Hackathon applications open' }),
+    listing({ title: '[Canceled] Campus Hackathon' }),
+    listing({ title: 'General campus awards' }),
+    listing({ status: 'cancelled' }),
+    listing({ geo: { country: 'CA' } }),
+    listing({ localist_url: 'https://elsewhere.edu/event/hackathon' }),
+    listing({ localist_url: '' }),
+    listing({}, { start: '2028-01-01' }),
+    { event: { title: 'Hackathon without provider ID' } },
+  ]), source, range);
+  assert.deepEqual(leads, []);
+});
+
+test('Localist searches the documented endpoint, follows pagination and deduplicates scheduled events', async t => {
+  const pages = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    const page = Number(request.searchParams.get('page'));
+    pages.push(page);
+    assert.equal(request.origin, origin);
+    assert.equal(request.pathname, '/api/2/events/search');
+    assert.equal(request.searchParams.get('search'), 'hackathon');
+    assert.equal(request.searchParams.get('start'), '2027-01-01');
+    assert.equal(request.searchParams.get('end'), '2028-01-01');
+    assert.equal(request.searchParams.get('distinct'), 'true');
+    assert.equal(request.searchParams.get('all_custom_fields'), 'true');
+    return new Response(response([listing()], page, page === 1 ? 2 : null));
+  });
+  const adapter = makeLocalistSource(source, { terms: ['hackathon'] });
+  assert.equal(adapter.allowEmpty, true);
+  const { leads, withdrawnIds } = await adapter.fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.equal(leads.length, 1);
+  assert.deepEqual(withdrawnIds, []);
+  assert.deepEqual(pages, [1, 2]);
+});
+
+test('Localist searches a narrow term vocabulary within one shared three-page cap', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    const term = request.searchParams.get('search');
+    const page = Number(request.searchParams.get('page'));
+    requests.push([term, page]);
+    const rows = term === 'hackathon'
+      ? [listing({ id: 11 })]
+      : term === 'hackfest'
+        ? [listing({ id: 11 }), listing({ id: 12, title: 'Build Hackfest' })]
+        : [listing({ id: 13, status: 'canceled', title: 'Campus Hackday', event_instances: [] })];
+    return new Response(response(rows, page, term === 'hackathon' ? page + 1 : null));
+  });
+
+  await assert.rejects(
+    makeLocalistSource(source).fetchLeads(new Date('2027-01-02T01:00:00Z')),
+    /Localist page limit exceeded/,
+  );
+  assert.deepEqual(requests, [['hackathon', 1], ['hackathon', 2], ['hackathon', 3]]);
+  assert.equal(requests.length, 3);
+});
+
+test('Localist completes a three-page primary query before using lower-priority terms', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    const term = request.searchParams.get('search');
+    const page = Number(request.searchParams.get('page'));
+    requests.push([term, page]);
+    return new Response(response([listing({ id: 20 + page })], page, page < 3 ? page + 1 : null));
+  });
+  const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] })
+    .fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.deepEqual(requests, [['hackathon', 1], ['hackathon', 2], ['hackathon', 3]]);
+  assert.deepEqual(leads.map(lead => lead.id), [
+    'campus-fixture-21', 'campus-fixture-22', 'campus-fixture-23',
+  ]);
+});
+
+test('Localist retains complete primary results when an optional term exceeds leftover pages', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    const term = request.searchParams.get('search');
+    const page = Number(request.searchParams.get('page'));
+    requests.push([term, page]);
+    if (term === 'hackathon') return new Response(response([listing({ id: 31 })]));
+    return new Response(response([
+      listing({ id: 32, title: 'Build Hackfest' }),
+      listing({ id: 33, status: 'canceled', event_instances: [] }),
+    ], page, page + 1));
+  });
+  const { leads, withdrawnIds } = await makeLocalistSource(source).fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.deepEqual(requests, [['hackathon', 1], ['hackfest', 1], ['hackfest', 2]]);
+  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-31']);
+  assert.deepEqual(withdrawnIds, []);
+});
+
+test('Localist merges all queried terms, deduplicates events, and lets cancellations win', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    const term = request.searchParams.get('search');
+    requests.push([term, Number(request.searchParams.get('page'))]);
+    const rows = term === 'hackathon'
+      ? [listing({ id: 11 })]
+      : term === 'hackfest'
+        ? [listing({ id: 11 }), listing({ id: 12, title: 'Build Hackfest' })]
+        : [listing({ id: 11, status: 'canceled' }), listing({ id: 13, title: 'Campus Hackday' })];
+    return new Response(response(rows));
+  });
+
+  const { leads, withdrawnIds } = await makeLocalistSource(source).fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.deepEqual(requests, [['hackathon', 1], ['hackfest', 1], ['hackday', 1]]);
+  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-12', 'campus-fixture-13']);
+  assert.deepEqual(withdrawnIds, ['campus-fixture-11']);
+});
+
+test('Localist follows the documented 2.2 size and total pagination metadata', async t => {
+  const pages = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const page = Number(new URL(value).searchParams.get('page'));
+    pages.push(page);
+    return new Response(responseV22([listing({ id: page })], page, 2));
+  });
+  const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] }).fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(leads.length, 2);
+});
+
+test('Localist rejects changing documented totals between pages', async t => {
+  t.mock.method(globalThis, 'fetch', async value => {
+    const page = Number(new URL(value).searchParams.get('page'));
+    return new Response(responseV22([listing({ id: page })], page, page === 1 ? 2 : 3));
+  });
+  await assert.rejects(
+    makeLocalistSource(source, { terms: ['hackathon'] }).fetchLeads(new Date('2027-01-02T01:00:00Z')),
+    /Inconsistent Localist pagination total/,
+  );
+});
+
+test('Localist fails rather than treating an over-cap 2.2 response as complete', async t => {
+  t.mock.method(globalThis, 'fetch', async value => {
+    const page = Number(new URL(value).searchParams.get('page'));
+    return new Response(responseV22([listing({ id: page })], page, 4));
+  });
+  await assert.rejects(
+    makeLocalistSource(source, { terms: ['hackathon'] }).fetchLeads(new Date('2027-01-02T01:00:00Z')),
+    /Localist page limit exceeded/,
+  );
+});
+
+test('Localist records same-origin explicit cancellations and postponements without requiring dates', () => {
+  const { leads, withdrawnIds } = parseLocalistPage(response([
+    listing({ id: 1, status: 'canceled', event_instances: [] }),
+    listing({ id: 2, title: 'Postponed: Campus Hackathon', event_instances: undefined }),
+    listing({ id: 3, status: 'sold_out' }),
+    listing({ id: 4, status: 'postponed', localist_url: 'https://elsewhere.edu/event/hackathon' }),
+    listing({ id: 5, status: 'draft' }),
+    listing({ id: 6, title: 'Sold Out: Campus Hackathon' }),
+    listing({ id: 1 }),
+  ]), source, range);
+  assert.deepEqual(withdrawnIds, ['campus-fixture-1', 'campus-fixture-2']);
+  assert.deepEqual(leads.map(({ id }) => id), ['campus-fixture-3', 'campus-fixture-6']);
+  for (const lead of leads) {
+    assert.match(lead.notes, /sold out/i);
+    assert.equal('registration' in lead.details, false);
+  }
+});
+
+test('Localist preserves explicit withdrawals over active duplicates across pages', async t => {
+  t.mock.method(globalThis, 'fetch', async value => {
+    const page = Number(new URL(value).searchParams.get('page'));
+    const rows = page === 1
+      ? [listing({ id: 1 }), listing({ id: 2, status: 'canceled' })]
+      : [listing({ id: 1, status: 'postponed' }), listing({ id: 2 }), listing({ id: 3 })];
+    return new Response(response(rows, page, page === 1 ? 2 : null));
+  });
+  const { leads, withdrawnIds } = await makeLocalistSource(source, { terms: ['hackathon'] }).fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.deepEqual(leads.map(({ id }) => id), ['campus-fixture-3']);
+  assert.deepEqual(withdrawnIds, ['campus-fixture-2', 'campus-fixture-1']);
+});
+
+test('Localist rejects unexpected or excessive pagination', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () =>
+    new Response(response([], 1, 3)));
+  const adapter = makeLocalistSource(source, { terms: ['hackathon'] });
+  await assert.rejects(adapter.fetchLeads(), /Unexpected Localist pagination/);
+  request.mock.mockImplementation(async value => {
+    const page = Number(new URL(value).searchParams.get('page'));
+    return new Response(response([], page, page + 1));
+  });
+  await assert.rejects(adapter.fetchLeads(), /Localist page limit exceeded/);
+  assert.equal(request.mock.callCount(), 4);
+});
+
+test('speculative Localist probes treat unsupported tenants separately from transient failures', async () => {
+  const candidate = { ...source, id: 'localist-auto-100001-root' };
+  const unsupported = makeLocalistSource(candidate, {
+    speculative: true,
+    fetchSource: async () => { throw new Error('HTTP 403'); },
+  });
+  assert.deepEqual(await unsupported.fetchLeads(new Date('2027-01-02T01:00:00Z')), { leads: [], unsupported: true });
+
+  const redirected = makeLocalistSource(candidate, {
+    speculative: true,
+    fetchSource: async () => { throw new Error('HTTP 301'); },
+  });
+  assert.deepEqual(await redirected.fetchLeads(new Date('2027-01-02T01:00:00Z')), { leads: [], unsupported: true });
+
+  const missingHost = makeLocalistSource(candidate, {
+    speculative: true,
+    fetchSource: async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND fixture.edu'), { code: 'ENOTFOUND' }); },
+  });
+  assert.deepEqual(await missingHost.fetchLeads(new Date('2027-01-02T01:00:00Z')), { leads: [], unsupported: true });
+
+  const limited = makeLocalistSource(candidate, {
+    speculative: true,
+    fetchSource: async () => { throw new Error('HTTP 429'); },
+  });
+  await assert.rejects(limited.fetchLeads(new Date('2027-01-02T01:00:00Z')), /HTTP 429/);
+});
