@@ -1060,6 +1060,11 @@ test('campus syndication uses the canonical feed URL to scope local item IDs', a
   const scheduled = '<rss><item><guid>local-1</guid><title>Campus Hackathon</title><startDate>2028-01-03</startDate></item></rss>';
   const params = { id: config.id, state: config.state, timeZone: config.timeZone };
   const firstId = parseCampusSyndication(scheduled, { ...params, sourceUrl: first }, range).leads[0].id;
+  const fallback = parseCampusSyndication(cancelled.replace('<guid>local-1</guid>', '<link>/calendar/hackathon</link>'), {
+    ...params, sourceUrl: first,
+  }, range);
+  assert.equal(fallback.withdrawnIds.length, 1);
+  assert.equal(fallback.legacyWithdrawals, undefined);
   const alternateId = parseCampusSyndication(scheduled, {
     ...params, sourceUrl: first + '?utm_source=fixture',
   }, range).leads[0].id;

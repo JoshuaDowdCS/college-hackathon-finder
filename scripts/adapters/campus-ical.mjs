@@ -378,10 +378,15 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     if (++itemsRead > 500) break;
     const block = match[2];
     const title = xmlElement(block, ['title']).slice(0, 161);
-    const identity = xmlElement(block, ['guid', 'id']) || xmlElement(block, ['link']) || block;
+    const explicitId = xmlElement(block, ['guid', 'id']);
+    const identity = explicitId || xmlElement(block, ['link']) || block;
     const leadId = stableId(id, JSON.stringify(['syndication', canonicalFeed, identity]));
-    const oldId = stableId(id, identity);
-    const markLegacy = () => legacyWithdrawals.set(oldId, { id:oldId, sourceUrl:canonicalFeed, notes:syndicationNote });
+    const markLegacy = () => {
+      if (explicitId) {
+        const oldId = stableId(id, explicitId);
+        legacyWithdrawals.set(oldId, { id:oldId, sourceUrl:canonicalFeed, notes:syndicationNote });
+      }
+    };
     const status = xmlElement(block, ['status', 'eventStatus']).toLowerCase().split(/[\/#]/).at(-1);
     if (['cancelled', 'canceled', 'eventcancelled', 'eventcanceled', 'postponed', 'eventpostponed'].includes(status) || movedTitle.test(title)) {
       withdrawnIds.add(leadId);
@@ -477,9 +482,11 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       }
       const leadId = stableId(id, identity);
       const oldIdentity = typeof value['@id'] === 'string' ? value['@id'] :
-        typeof value.url === 'string' ? value.url : `${title}|${value.startDate ?? ''}`;
-      const oldId = stableId(id, oldIdentity);
+        typeof value.url === 'string' ? value.url : '';
       const markLegacy = () => {
+        // The old title/date fallback was also used by Microdata.
+        if (!oldIdentity.trim()) return;
+        const oldId = stableId(id, oldIdentity);
         if (oldId !== leadId) legacyWithdrawals.set(oldId, { id:oldId, sourceUrl, notes:eventPageNote });
       };
       const status = schemaEventStatus(value.eventStatus);
