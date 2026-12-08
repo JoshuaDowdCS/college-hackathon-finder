@@ -61,7 +61,7 @@ test('upcoming archive search filters to auto-discovered lead records', async ()
   assert.match(sql,/status IN \('unresolved','pending'\)/);
   assert.match(sql,/discovery_source_id IS NOT NULL/);
   assert.match(sql,/document @@ websearch_to_tsquery/);
-  assert.match(sql,/ORDER BY checked_at DESC,id LIMIT \$2/);
+  assert.match(sql,/ORDER BY records\.checked_at DESC,id LIMIT \$2/);
   assert.deepEqual(bindings,['calendar hack',501]);
   assert.deepEqual(result,{rows:[{id:'auto-lead',discovery_source_id:'refresh-fixture'}],more:false,nextCursor:null});
 });
@@ -69,7 +69,7 @@ test('upcoming archive iteration retrieves every lead through bounded determinis
   const all = Array.from({length:1001},(_,i) => ({id:`synthetic-${i}`,checked_at:new Date(1_800_000_000_000-i).toISOString()}));
   const seen = [];
   const db = {query:async (sql,args) => {
-    assert.match(sql,/ORDER BY checked_at DESC,id LIMIT/);
+    assert.match(sql,/ORDER BY records\.checked_at DESC,id LIMIT/);
     const limit = args.at(-1);
     const cursorId = args.length > 1 ? args.at(-2) : null;
     const cursor = cursorId ? all.findIndex(row => row.id === cursorId) : -1;
@@ -116,12 +116,12 @@ test('discovery results scope dated leads, label undated leads and deduplicate e
   assert.equal(result.leadCandidates[0].id,'dated-lead');
   assert.equal(result.leadCandidates[0].kind,'archive-lead');
 });
-test('same-day feed records with different titles remain distinct', () => {
+test('same-day feed records with different titles remain distinct on a shared listing', () => {
   const result = combineDiscovery({
     verified:[],
     archiveLeads:[
-      {id:'feed-first',title:'Alpha Hack',source_url:'https://feeds.example.edu/calendar.ics',details:{startsOn:'2027-04-01',organizerCandidate:'https://alpha.example.edu/hack'}},
-      {id:'feed-second',title:'Beta Hack',source_url:'https://feeds.example.edu/calendar.ics',details:{startsOn:'2027-04-01',organizerCandidate:'https://beta.example.edu/hack'}},
+      {id:'feed-first',title:'Alpha Hack',source_url:'https://feeds.example.edu/calendar.ics',details:{startsOn:'2027-04-01',organizerCandidate:'https://feeds.example.edu/calendar.ics'}},
+      {id:'feed-second',title:'Beta Hack',source_url:'https://feeds.example.edu/calendar.ics',details:{startsOn:'2027-04-01',organizerCandidate:'https://feeds.example.edu/calendar.ics'}},
     ],
     from:'2027-01-01',through:'2027-12-31',
   });

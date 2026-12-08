@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeSource } from '../../src/source-url.mjs';
 import { publicUrl, states } from '../../src/model.mjs';
 import { fetchPublicCalendarText, fetchPublicEduText } from './fetch-text.mjs';
 
@@ -13,7 +14,7 @@ const eventContext = /\b(?:join|participat\w*|compete\w*|competition|build|creat
 const movedTitle = /^\s*\[?(?:canceled|cancelled|postponed)\b/i;
 const lookaheadDays = 365;
 const maxFeeds = 3;
-const maxEventPages = 2;
+const maxCampusPages = 2;
 const maxYearlyOccurrences = 8;
 const syndicationDescriptionMaxRawLength = 12_000;
 const syndicationDescriptionMaxTextLength = 2_048;
@@ -162,7 +163,7 @@ export function discoverCampusSyndicationFeeds(markup, homepage, { limit = maxFe
   return [...feeds];
 }
 
-export function discoverCalendarPages(markup, homepage, { limit = maxEventPages } = {}) {
+export function discoverCalendarPages(markup, homepage, { limit = maxCampusPages } = {}) {
   if (typeof markup !== 'string' || markup.length > 2_000_000 || !Number.isSafeInteger(limit) || limit < 1 || limit > 3) {
     throw new Error('Invalid campus calendar page');
   }
@@ -374,7 +375,7 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     const block = match[2];
     const title = xmlElement(block, ['title']).slice(0, 161);
     const identity = xmlElement(block, ['guid', 'id']) || xmlElement(block, ['link']) || block;
-    const leadId = stableId(id, identity);
+    const leadId = stableId(id, JSON.stringify(['syndication', normalizeSource(sourceUrl), identity]));
     const status = xmlElement(block, ['status', 'eventStatus']).toLowerCase().split(/[\/#]/).at(-1);
     if (['cancelled', 'canceled', 'eventcancelled', 'eventcanceled', 'postponed', 'eventpostponed'].includes(status) || movedTitle.test(title)) {
       withdrawnIds.add(leadId);
@@ -454,8 +455,11 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       if (!isSchemaEvent(value)) continue;
       const title = typeof value.name === 'string' ? value.name.trim() : '';
       if (!title || title.length > 160 || !titleMatch.test(title) || supportTitle.test(title)) continue;
-      const identity = typeof value['@id'] === 'string' ? value['@id'] :
-        typeof value.url === 'string' ? value.url : `${title}|${value.startDate ?? ''}`;
+      const eventId = [value['@id'], value.url].find(item => typeof item === 'string' && item.trim());
+      let identity = JSON.stringify(['jsonld', sourceUrl, title, value.startDate ?? '']);
+      if (eventId) {
+        try { identity = new URL(eventId, sourceUrl).href; } catch { continue; }
+      }
       const leadId = stableId(id, identity);
       const status = schemaEventStatus(value.eventStatus);
       if (['eventcancelled', 'cancelled', 'eventcanceled', 'canceled', 'eventpostponed', 'postponed'].includes(status) || movedTitle.test(title)) {
@@ -959,7 +963,7 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
       ]);
       const pages = new Map([[pageUrl.href, page]]);
       const failures = [];
-      for (const eventPage of discoverCalendarPages(page, pageUrl.href)) {
+      for (const eventPage of discoverCalendarPages(page, pageUrl.href, { limit: maxCampusPages - 1 })) {
         try {
           const pageMarkup = await fetchPage(eventPage, { timeoutMs: 5000, accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.8' });
           pages.set(eventPage, pageMarkup);
@@ -1008,7 +1012,7 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
           for (const id of result.withdrawnIds) withdrawnIds.add(id);
         }
       }
-      if (successfulFeeds === 0 && leads.size === 0) {
+      if (successfulFeeds === 0 && leads.size === 0 && withdrawnIds.size === 0) {
         if (failures.length) throw failures[0];
         return { leads: [], unsupported: true };
       }

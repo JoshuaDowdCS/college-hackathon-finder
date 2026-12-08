@@ -142,21 +142,26 @@ test('upcoming CLI includes only dated automated leads when requested', {
   skip: !process.env.FINDER_TEST_OWNER_URL || !process.env.FINDER_TEST_RESEARCH_URL,
 }, async () => {
   const research = process.env.FINDER_TEST_RESEARCH_URL;
-  const ids = ['fixture-auto-dated', 'fixture-auto-undated', 'fixture-manual', 'fixture-report', 'fixture-withdrawn'];
+  const ids = ['fixture-auto-dated', 'fixture-auto-undated', 'fixture-manual', 'fixture-report', 'fixture-withdrawn', 'fixture-auto-older'];
   try {
     await database(research, db => db.query(`
       INSERT INTO research.records (id,record_type,title,source_url,status,checked_at,details,discovery_source_id)
       VALUES
-        ($1,'lead','Provenance Fixture','https://calendar.example.org/dated','unresolved','2026-01-01T00:00:00.000002Z','{"startsOn":"2020-02-02"}','fixture-auto'),
-        ($2,'lead','Provenance Fixture','https://calendar.example.org/undated','unresolved','2026-01-01T00:00:00.000001Z','{}','fixture-auto'),
+        ($1,'lead','Provenance Fixture','https://calendar.example.org/dated','unresolved','2026-02-01T00:00:00.000002Z','{"startsOn":"2020-02-02"}','fixture-auto'),
+        ($2,'lead','Provenance Fixture','https://calendar.example.org/undated','unresolved','2026-02-01T00:00:00.000001Z','{}','fixture-auto'),
         ($3,'lead','Provenance Fixture','https://calendar.example.org/manual','unresolved',now(),'{"startsOn":"2020-02-02"}',NULL),
         ($4,'lead','Provenance Fixture','https://calendar.example.org/report','pending',now(),'{"startsOn":"2020-02-02"}',NULL),
-        ($5,'lead','Provenance Fixture','https://calendar.example.org/canceled','withdrawn',now(),'{"startsOn":"2020-02-02"}','fixture-auto')
+        ($5,'lead','Provenance Fixture','https://calendar.example.org/canceled','withdrawn',now(),'{"startsOn":"2020-02-02"}','fixture-auto'),
+        ($6,'lead','Provenance Fixture','https://calendar.example.org/older','unresolved','2026-01-31T11:00:00Z','{"startsOn":"2020-02-04"}','fixture-auto')
     `, ids));
 
     const { allUpcomingAutoDiscoveredLeads } = await import('../scripts/upcoming-leads.mjs');
-    const page = await database(research, db => allUpcomingAutoDiscoveredLeads(db,'Provenance Fixture',{batchSize:1}));
-    assert.deepEqual(page.rows.map(row => row.id),ids.slice(0,2));
+    const result = await database(research, async db => {
+      await db.query("SET DateStyle TO 'SQL, DMY'");
+      await db.query("SET TIME ZONE 'America/Los_Angeles'");
+      return allUpcomingAutoDiscoveredLeads(db,'Provenance Fixture',{batchSize:1});
+    });
+    assert.deepEqual(result.rows.map(row => row.id),[ids[0],ids[1],ids[5]]);
 
     const output = JSON.parse(execFileSync(process.execPath,[
       'scripts/upcoming.mjs','--include-leads','--through','2020-02-02','Provenance Fixture',
@@ -171,5 +176,34 @@ test('upcoming CLI includes only dated automated leads when requested', {
     assert.equal(output.discovery.window.through,'2020-02-02');
   } finally {
     await database(research, db => db.query('DELETE FROM research.records WHERE id=ANY($1::text[])',[ids]));
+  }
+});
+
+test('manual archive updates cannot replace automated discovery content', {
+  skip: !process.env.FINDER_TEST_RESEARCH_URL,
+}, async () => {
+  const research = process.env.FINDER_TEST_RESEARCH_URL;
+  const temp = await mkdtemp(join(tmpdir(),'finder-archive-note-'));
+  const archive = join(temp,'note.json');
+  const id = 'archive-collision-fixture';
+  try {
+    await database(research, db => db.query(`
+      INSERT INTO research.records (id,record_type,title,status,checked_at,discovery_source_id)
+      VALUES ($1,'lead','Automated title','unresolved','2026-01-01T00:00:00Z','fixture-source')
+    `,[id]));
+    await writeFile(archive,JSON.stringify([{
+      id, record_type:'lead', title:'Manual title', notes:'Manual archive note',
+      status:'unresolved', checked_at:'2026-02-01T00:00:00Z',
+    }]));
+    assert.throws(() => execFileSync(process.execPath,['scripts/archive-note.mjs',archive],{
+      env:{...process.env,RESEARCH_DATABASE_URL:research}, encoding:'utf8', stdio:'pipe',
+    }),/Archive note ID belongs to an automated source/);
+    const saved = await database(research, async db => (await db.query(
+      'SELECT title,discovery_source_id FROM research.records WHERE id=$1',[id],
+    )).rows[0]);
+    assert.deepEqual(saved,{title:'Automated title',discovery_source_id:'fixture-source'});
+  } finally {
+    await database(research, db => db.query('DELETE FROM research.records WHERE id=$1',[id]));
+    await rm(temp,{recursive:true,force:true});
   }
 });

@@ -76,7 +76,8 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
   const distinctBySourceIdentity = new Map();
   let deduplicatedAgainstVerified = 0;
   for (const candidate of dated) {
-    const organizerKey = eventKey(candidate.organizerUrl,candidate.startsOn);
+    const organizer = canonical(candidate.organizerUrl);
+    const organizerKey = organizer !== canonical(candidate.source) ? eventKey(organizer,candidate.startsOn) : null;
     const identityUrls = [...new Set([candidate.organizerUrl,candidate.source].map(canonical).filter(Boolean))];
     const verified = (organizerKey && confirmedEvents.get(organizerKey)) ??
       identityUrls.map(url => confirmedEvents.get(`${url}|${candidate.startsOn}`))

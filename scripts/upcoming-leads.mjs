@@ -17,11 +17,11 @@ export async function upcomingAutoDiscoveredLeads(db, query = '', { cursor = nul
     after = `AND (checked_at < $${checkedAt}::timestamptz OR
       (checked_at = $${checkedAt}::timestamptz AND id > $${id}::text))`;
   }
-  const { rows } = await db.query(`SELECT id,state,title,notes,source_url,status,details,checked_at::text AS checked_at
+  const { rows } = await db.query(`SELECT id,state,title,notes,source_url,status,details,to_char(records.checked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS checked_at
     FROM research.records
     WHERE record_type='lead' AND status IN ('unresolved','pending')
       AND discovery_source_id IS NOT NULL ${search} ${after}
-    ORDER BY checked_at DESC,id LIMIT $${bindings.push(limit + 1)}`, bindings);
+    ORDER BY records.checked_at DESC,id LIMIT $${bindings.push(limit + 1)}`, bindings);
   const more = rows.length > limit;
   const page = rows.slice(0, limit);
   const last = page.at(-1);

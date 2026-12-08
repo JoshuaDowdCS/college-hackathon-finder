@@ -85,6 +85,30 @@ test('discovery refresh saves successful sources, tracks failures and preserves 
       VALUES ($1,$2,'CA','two-year',2025)`, [working.campusId, working.campusName]);
     try {
       assert.equal((await refreshSources(db, [flaky])).status, 'ok');
+      const manualCollision = working.id + '-manual';
+      try {
+        await db.query(`INSERT INTO research.records
+          (id,record_type,title,status,checked_at,details)
+          VALUES ($1,'lead','Manual archive','unresolved','2026-01-01T00:00:00Z','{"startsOn":"2027-01-12"}')`,
+        [manualCollision]);
+        await refreshSources(db, [{
+          ...working,
+          fetchLeads: async () => [{ ...lead, id:manualCollision }],
+        }]);
+        const withdrawal = await refreshSources(db, [{
+          ...working,
+          fetchLeads: async () => ({ leads: [], withdrawnIds: [manualCollision] }),
+        }]);
+        assert.equal(withdrawal.sources[0].withdrawn, 0);
+        const saved = (await db.query(
+          'SELECT title,status,details,discovery_source_id FROM research.records WHERE id=$1',[manualCollision],
+        )).rows[0];
+        assert.deepEqual(saved, {
+          title:'Manual archive', status:'unresolved', details:{ startsOn:'2027-01-12' }, discovery_source_id:null,
+        });
+      } finally {
+        await db.query('DELETE FROM research.records WHERE id=$1',[manualCollision]);
+      }
       let healthy = await sourceHealth(flaky.id);
       assert.ok(healthy.last_success);
 

@@ -71,6 +71,7 @@ async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, erro
           aliases=coalesce(nullif(EXCLUDED.aliases,''),saved.aliases),
           discovery_source_id=EXCLUDED.discovery_source_id
         WHERE saved.record_type='lead' AND saved.status IN ('unresolved','withdrawn')
+          AND saved.discovery_source_id = EXCLUDED.discovery_source_id
           AND saved.checked_at <= EXCLUDED.checked_at
       `, [
         lead.id, lead.state, lead.title, lead.notes, lead.sourceUrl, attemptedAt,
@@ -83,7 +84,8 @@ async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, erro
       const result = await db.query(`
         UPDATE research.records SET status='withdrawn', checked_at=$2
         WHERE id=ANY($1::text[]) AND record_type='lead' AND status='unresolved' AND checked_at <= $2
-      `, [withdrawnIds, attemptedAt]);
+          AND discovery_source_id=$3
+      `, [withdrawnIds, attemptedAt, source.id]);
       withdrawn = result.rowCount;
     }
 

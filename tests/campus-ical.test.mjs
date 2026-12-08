@@ -703,7 +703,12 @@ test('Schema.org Event JSON-LD produces dated campus leads and handles cancellat
   assert.equal(result.leads[0].details.organizerCandidate, homepage);
   assert.equal(result.leads[1].sourceUrl, homepage);
   assert.equal(result.leads[1].details.organizerCandidate, 'https://www.fixture.edu/events/winter-hacks');
-  assert.deepEqual(result.withdrawnIds, ['ics-auto-100001-3df74a27830c42a65d2dc6b2']);
+  const activeMarkup = markup.replace('https://schema.org/EventCancelled', 'https://schema.org/EventScheduled')
+    .replace('"name":"Cancelled Hackathon"', '"name":"Fixture Hackathon","startDate":"2028-01-03"');
+  const active = parseCampusJsonLd(activeMarkup, {
+    id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: homepage,
+  }, range);
+  assert.deepEqual(result.withdrawnIds, [active.leads.find(lead => lead.title === 'Fixture Hackathon').id]);
 });
 
 test('Schema.org Event JSON-LD discovers nested main entities and ItemList entries', () => {
@@ -977,13 +982,13 @@ END:VEVENT`);
   const source = makeCampusIcsSource(config, {
     fetchPage: async url => {
       requested.push(url);
-      if (url === homepage) return '<a href="/events.aspx?session=private">Events</a>';
+      if (url === homepage) return '<a href="/events.aspx?session=private">Events</a><a href="/calendar">Calendar</a>';
       return '<a href="/calendar/hackathon.ics">iCalendar</a>';
     },
     fetchFeed: async url => { assert.equal(url, 'https://www.fixture.edu/calendar/hackathon.ics'); return ics; },
   });
   const result = await source.fetchLeads(new Date('2028-01-01T12:00:00Z'));
-    assert.deepEqual(requested, [homepage, 'https://www.fixture.edu/events.aspx']);
+  assert.deepEqual(requested, [homepage, 'https://www.fixture.edu/events.aspx']);
   assert.equal(result.leads[0].title, 'Linked Campus Hackathon');
 });
 
@@ -1046,4 +1051,48 @@ test('public calendar fetch rejects unrelated campus domains before network acce
     fetchPublicCalendarText('https://25livepub.collegenet.com/service/private.ics', { campusHost: 'fixture.edu' }),
     /Invalid public campus calendar feed request/,
   );
+});
+
+test('campus syndication uses the canonical feed URL to scope local item IDs', async () => {
+  const first = 'https://www.fixture.edu/calendar/first.rss';
+  const second = 'https://www.fixture.edu/calendar/second.rss';
+  const cancelled = '<rss><item><guid>local-1</guid><title>Campus Hackathon</title><status>cancelled</status></item></rss>';
+  const scheduled = '<rss><item><guid>local-1</guid><title>Campus Hackathon</title><startDate>2028-01-03</startDate></item></rss>';
+  const params = { id: config.id, state: config.state, timeZone: config.timeZone };
+  const firstId = parseCampusSyndication(scheduled, { ...params, sourceUrl: first }, range).leads[0].id;
+  const alternateId = parseCampusSyndication(scheduled, {
+    ...params, sourceUrl: first + '?utm_source=fixture',
+  }, range).leads[0].id;
+  assert.equal(alternateId, firstId);
+  const source = makeCampusIcsSource(config, {
+    fetchPage: async () => `<a href="${first}">RSS</a><a href="${second}">RSS</a>`,
+    fetchFeed: async url => url === first ? cancelled : scheduled,
+  });
+  const result = await source.fetchLeads(new Date('2028-01-01T12:00:00Z'));
+  assert.deepEqual(result.withdrawnIds, [firstId]);
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.leads[0].sourceUrl, second);
+  assert.notEqual(result.leads[0].id, firstId);
+});
+
+test('relative JSON-LD event IDs resolve against the fetched page, including on cancellation-only pages', async () => {
+  const markup = data => `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+  const scheduled = { '@type': 'Event', '@id': '#hackathon', name: 'Campus Hackathon', startDate: '2028-01-03' };
+  const cancelled = { ...scheduled, eventStatus: 'https://schema.org/EventCancelled' };
+  const params = { id: config.id, state: config.state, timeZone: config.timeZone };
+  const firstId = parseCampusJsonLd(markup(scheduled), {
+    ...params, sourceUrl: homepage,
+  }, range).leads[0].id;
+  const secondId = parseCampusJsonLd(markup(scheduled), {
+    ...params, sourceUrl: 'https://www.fixture.edu/events',
+  }, range).leads[0].id;
+  const absoluteId = parseCampusJsonLd(markup({
+    ...scheduled, '@id': 'https://www.fixture.edu/events#hackathon',
+  }), { ...params, sourceUrl: homepage }, range).leads[0].id;
+  assert.notEqual(firstId, secondId);
+  assert.equal(absoluteId, secondId);
+  const source = makeCampusIcsSource(config, { fetchPage: async () => markup(cancelled) });
+  assert.deepEqual(await source.fetchLeads(new Date('2028-01-01T12:00:00Z')), {
+    leads: [], withdrawnIds: [firstId],
+  });
 });
