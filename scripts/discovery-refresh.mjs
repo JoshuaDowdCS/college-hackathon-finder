@@ -20,10 +20,12 @@ async function fetchSource(source) {
     if (data && !Array.isArray(data) && data.unsupported === true) {
       return { source, attemptedAt, status: 'unsupported', error: 'unsupported' };
     }
-    const { leads, withdrawnIds = [] } = Array.isArray(data) ? { leads: data } : data;
+    const { leads, withdrawnIds = [], legacyWithdrawals = [] } = Array.isArray(data) ? { leads: data } : data;
     const validId = id => typeof id === 'string' && id.startsWith(source.id + '-');
     if (!Array.isArray(leads) || !Array.isArray(withdrawnIds) ||
-        !leads.every(lead => validId(lead?.id)) || !withdrawnIds.every(validId)) {
+        !leads.every(lead => validId(lead?.id)) || !withdrawnIds.every(validId) ||
+        !Array.isArray(legacyWithdrawals) || !legacyWithdrawals.every(item => validId(item?.id) &&
+          typeof item.sourceUrl === 'string' && typeof item.notes === 'string')) {
       throw new Error('Discovery adapter returned invalid updates');
     }
     if (leads.length === 0 && withdrawnIds.length === 0 && !source.allowEmpty) {
@@ -34,13 +36,14 @@ async function fetchSource(source) {
       ...lead,
       sourceUrl: normalizeSource(lead.sourceUrl ?? source.url),
     }));
-    return { source, attemptedAt, leads: active, withdrawnIds: [...withdrawn], error: null };
+    return { source, attemptedAt, leads: active, withdrawnIds: [...withdrawn],
+      legacyWithdrawals: legacyWithdrawals.map(item => ({ ...item, sourceUrl: normalizeSource(item.sourceUrl) })), error: null };
   } catch (error) {
     return { source, attemptedAt, status: 'failed', error: String(error?.message ?? error).slice(0, 160) };
   }
 }
 
-async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, error, status = 'ok' }) {
+async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, legacyWithdrawals, error, status = 'ok' }) {
   const sourceStatus = error === 'unsupported' ? 'unsupported' : error ? 'failed' : status;
   return transaction(db, async () => {
     const { rowCount } = await db.query(`
@@ -87,6 +90,19 @@ async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, erro
           AND discovery_source_id=$3
       `, [withdrawnIds, attemptedAt, source.id]);
       withdrawn = result.rowCount;
+    }
+
+    if (legacyWithdrawals.length) {
+      // A pre-scoping ID could belong to a different feed on this campus.
+      // Match the recorded URL and parser note before retiring an old row.
+      const result = await db.query(`
+        UPDATE research.records AS saved SET status='withdrawn', checked_at=$2
+        FROM jsonb_to_recordset($1::jsonb) AS legacy(id text, "sourceUrl" text, notes text)
+        WHERE saved.id=legacy.id AND saved.source_url=legacy."sourceUrl" AND saved.notes=legacy.notes
+          AND saved.record_type='lead' AND saved.status='unresolved' AND saved.checked_at <= $2
+          AND saved.discovery_source_id=$3
+      `, [JSON.stringify(legacyWithdrawals), attemptedAt, source.id]);
+      withdrawn += result.rowCount;
     }
 
     return { source: source.id, status: 'ok', leads: leads.length, withdrawn };

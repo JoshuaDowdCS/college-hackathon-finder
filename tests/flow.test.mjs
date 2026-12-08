@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -205,5 +206,59 @@ test('manual archive updates cannot replace automated discovery content', {
   } finally {
     await database(research, db => db.query('DELETE FROM research.records WHERE id=$1',[id]));
     await rm(temp,{recursive:true,force:true});
+  }
+});
+
+test('refresh withdraws legacy campus event IDs for the originating feed or page only', {
+  skip: !process.env.FINDER_TEST_READ_URL || !process.env.FINDER_TEST_RESEARCH_URL,
+}, async () => {
+  const { makeCampusIcsSource } = await import('../scripts/adapters/campus-ical.mjs');
+  const { refreshSources } = await import('../scripts/discovery-refresh.mjs');
+  const research = process.env.FINDER_TEST_RESEARCH_URL;
+  const sourceId = 'ics-auto-900001';
+  const homepage = 'https://legacyfixture.edu/';
+  const firstFeed = homepage + 'first.rss';
+  const secondFeed = homepage + 'second.rss';
+  const legacyId = identifier => sourceId + '-' + createHash('sha256').update(identifier).digest('hex').slice(0,24);
+  const rssId = legacyId('shared-legacy-id');
+  const jsonLdId = legacyId('#legacy-hackathon');
+  const cancelledRss = '<rss><item><guid>shared-legacy-id</guid><title>Legacy Fixture Hackathon</title><status>cancelled</status></item></rss>';
+  const cancelledJsonLd = '<script type="application/ld+json">{"@type":"Event","@id":"#legacy-hackathon","name":"Legacy Fixture Hackathon","eventStatus":"https://schema.org/EventCancelled"}</script>';
+  const config = {
+    id:sourceId,campusId:'900001',campusName:'Legacy Fixture College',homepage,state:'CA',timeZone:'America/Los_Angeles',
+  };
+  const upcoming = () => JSON.parse(execFileSync(process.execPath,[
+    'scripts/upcoming.mjs','--include-leads','--from','2028-01-01','--through','2028-02-01','Legacy Fixture Hackathon',
+  ],{
+    env:{...process.env,CATALOG_READ_URL:process.env.FINDER_TEST_READ_URL,RESEARCH_DATABASE_URL:research},
+    encoding:'utf8',
+  })).discovery.leadCandidates.map(lead => lead.id);
+  try {
+    await database(research, db => db.query(`
+      INSERT INTO research.records (id,record_type,title,notes,source_url,status,checked_at,details,discovery_source_id)
+      VALUES
+        ($1,'lead','Legacy Fixture Hackathon','Campus public event feed lead. Confirm event details with the organizer.',$3,'unresolved','2026-01-01T00:00:00Z','{"startsOn":"2028-01-02"}',$5),
+        ($2,'lead','Legacy Fixture Hackathon','Campus event page lead. Confirm event details with the organizer.',$4,'unresolved','2026-01-01T00:00:00Z','{"startsOn":"2028-01-03"}',$5)
+    `,[rssId,jsonLdId,firstFeed,homepage,sourceId]));
+    const wrongFeed = makeCampusIcsSource(config, {
+      fetchPage:async () => `<a href="${secondFeed}">RSS</a>`,
+      fetchFeed:async () => cancelledRss,
+    });
+    const wrong = await database(research,db => refreshSources(db,[wrongFeed]));
+    assert.equal(wrong.sources[0].withdrawn,0);
+    assert.deepEqual(upcoming(),[rssId,jsonLdId]);
+
+    const originalSources = makeCampusIcsSource(config, {
+      fetchPage:async () => `<a href="${firstFeed}">RSS</a>${cancelledJsonLd}`,
+      fetchFeed:async () => cancelledRss,
+    });
+    const correct = await database(research,db => refreshSources(db,[originalSources]));
+    assert.equal(correct.sources[0].withdrawn,2);
+    assert.deepEqual(upcoming(),[]);
+  } finally {
+    await database(research, async db => {
+      await db.query('DELETE FROM research.records WHERE id=ANY($1::text[])',[[rssId,jsonLdId]]);
+      await db.query('DELETE FROM research.source_health WHERE id=$1',[sourceId]);
+    });
   }
 });

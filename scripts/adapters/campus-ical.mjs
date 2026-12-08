@@ -18,6 +18,8 @@ const maxCampusPages = 2;
 const maxYearlyOccurrences = 8;
 const syndicationDescriptionMaxRawLength = 12_000;
 const syndicationDescriptionMaxTextLength = 2_048;
+const syndicationNote = 'Campus public event feed lead. Confirm event details with the organizer.';
+const eventPageNote = 'Campus event page lead. Confirm event details with the organizer.';
 
 function schemaItemtype(type, name) {
   try {
@@ -369,16 +371,21 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
   if (!/<(?:[\w.-]+:)?(?:rss\b|feed\b|rdf:RDF\b)/i.test(markup)) throw new Error('Invalid campus syndication feed');
   const leads = new Map();
   const withdrawnIds = new Set();
+  const legacyWithdrawals = new Map();
+  const canonicalFeed = normalizeSource(sourceUrl);
   let itemsRead = 0;
   for (const match of markup.matchAll(/<(?:[\w.-]+:)?(item|entry)\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?\1\s*>/gi)) {
     if (++itemsRead > 500) break;
     const block = match[2];
     const title = xmlElement(block, ['title']).slice(0, 161);
     const identity = xmlElement(block, ['guid', 'id']) || xmlElement(block, ['link']) || block;
-    const leadId = stableId(id, JSON.stringify(['syndication', normalizeSource(sourceUrl), identity]));
+    const leadId = stableId(id, JSON.stringify(['syndication', canonicalFeed, identity]));
+    const oldId = stableId(id, identity);
+    const markLegacy = () => legacyWithdrawals.set(oldId, { id:oldId, sourceUrl:canonicalFeed, notes:syndicationNote });
     const status = xmlElement(block, ['status', 'eventStatus']).toLowerCase().split(/[\/#]/).at(-1);
     if (['cancelled', 'canceled', 'eventcancelled', 'eventcanceled', 'postponed', 'eventpostponed'].includes(status) || movedTitle.test(title)) {
       withdrawnIds.add(leadId);
+      markLegacy();
       continue;
     }
     if (!title || title.length > 160 || supportTitle.test(title)) continue;
@@ -392,13 +399,15 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     const linkTag = /<(?:[\w.-]+:)?link\b[^>]*>/i.exec(block)?.[0] ?? '';
     const link = xmlElement(block, ['link']) || attributes(linkTag).get('href') || '';
     const organizerCandidate = pageEventUrl(link, sourceUrl);
+    markLegacy();
     leads.set(leadId, {
       id: leadId, title, state, sourceUrl,
-      notes: 'Campus public event feed lead. Confirm event details with the organizer.',
+      notes: syndicationNote,
       details: { startsOn, endsOn: endsOn && endsOn >= startsOn ? endsOn : null, location: null, organizerCandidate },
     });
   }
-  return { leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)), withdrawnIds: [...withdrawnIds] };
+  return { leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)), withdrawnIds: [...withdrawnIds],
+    ...(legacyWithdrawals.size ? { legacyWithdrawals: [...legacyWithdrawals.values()] } : {}) };
 }
 
 function isSchemaEvent(value) {
@@ -445,13 +454,19 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
   if (typeof markup !== 'string' || markup.length > 2_000_000) throw new Error('Invalid campus event page');
   const leads = new Map();
   const withdrawnIds = new Set();
+  const legacyWithdrawals = new Map();
+  const updates = () => ({
+    leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)),
+    withdrawnIds: [...withdrawnIds],
+    ...(legacyWithdrawals.size ? { legacyWithdrawals: [...legacyWithdrawals.values()] } : {}),
+  });
   const scripts = markup.matchAll(/<script\b(?=[^>]*\btype\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json'|application\/ld\+json(?=[\s>])))[^>]*>([\s\S]*?)<\/script\s*>/gi);
   let objectsRead = 0;
   for (const match of scripts) {
     let root;
     try { root = JSON.parse(match[1].trim()); } catch { continue; }
     for (const value of schemaObjects(root)) {
-      if (++objectsRead > 1000) return { leads: [...leads.values()], withdrawnIds: [...withdrawnIds] };
+      if (++objectsRead > 1000) return updates();
       if (!isSchemaEvent(value)) continue;
       const title = typeof value.name === 'string' ? value.name.trim() : '';
       if (!title || title.length > 160 || !titleMatch.test(title) || supportTitle.test(title)) continue;
@@ -461,9 +476,16 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         try { identity = new URL(eventId, sourceUrl).href; } catch { continue; }
       }
       const leadId = stableId(id, identity);
+      const oldIdentity = typeof value['@id'] === 'string' ? value['@id'] :
+        typeof value.url === 'string' ? value.url : `${title}|${value.startDate ?? ''}`;
+      const oldId = stableId(id, oldIdentity);
+      const markLegacy = () => {
+        if (oldId !== leadId) legacyWithdrawals.set(oldId, { id:oldId, sourceUrl, notes:eventPageNote });
+      };
       const status = schemaEventStatus(value.eventStatus);
       if (['eventcancelled', 'cancelled', 'eventcanceled', 'canceled', 'eventpostponed', 'postponed'].includes(status) || movedTitle.test(title)) {
         withdrawnIds.add(leadId);
+        markLegacy();
         continue;
       }
       const startsOn = schemaDate(value.startDate, timeZone);
@@ -471,12 +493,13 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
       const eventUrl = pageEventUrl(typeof value.url === 'string' ? value.url : '', sourceUrl);
       const locationValue = typeof value.location === 'string' ? value.location : value.location?.name;
+      markLegacy();
       leads.set(leadId, {
         id: leadId,
         title,
         state,
         sourceUrl,
-        notes: 'Campus event page lead. Confirm event details with the organizer.',
+        notes: eventPageNote,
         details: {
           startsOn,
           endsOn,
@@ -486,7 +509,7 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       });
     }
   }
-  return { leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)), withdrawnIds: [...withdrawnIds] };
+  return updates();
 }
 
 // Microformats2 h-event property parsing follows https://microformats.org/wiki/h-event
@@ -980,6 +1003,7 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
       const through = new Date(Date.parse(`${today}T00:00:00Z`) + lookaheadDays * 86_400_000).toISOString().slice(0, 10);
       const leads = new Map();
       const withdrawnIds = new Set();
+      const legacyWithdrawals = [];
       const leadKeys = new Set();
       let successfulFeeds = 0;
       for (const feedUrl of boundedFeeds) {
@@ -999,6 +1023,7 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
           if (!leads.has(lead.id) && !leadKeys.has(key)) { leads.set(lead.id, lead); leadKeys.add(key); }
         }
         for (const id of result.withdrawnIds) withdrawnIds.add(id);
+        if (result.legacyWithdrawals) legacyWithdrawals.push(...result.legacyWithdrawals);
       }
       for (const [eventPage, pageMarkup] of pages) {
         for (const parser of [parseCampusJsonLd, parseCampusHEvents, parseCampusMicrodata]) {
@@ -1010,13 +1035,15 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
             if (!leads.has(lead.id) && !leadKeys.has(key)) { leads.set(lead.id, lead); leadKeys.add(key); }
           }
           for (const id of result.withdrawnIds) withdrawnIds.add(id);
+          if (result.legacyWithdrawals) legacyWithdrawals.push(...result.legacyWithdrawals);
         }
       }
       if (successfulFeeds === 0 && leads.size === 0 && withdrawnIds.size === 0) {
         if (failures.length) throw failures[0];
         return { leads: [], unsupported: true };
       }
-      return { leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)), withdrawnIds: [...withdrawnIds] };
+      return { leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)), withdrawnIds: [...withdrawnIds],
+        ...(legacyWithdrawals.length ? { legacyWithdrawals } : {}) };
     },
   };
 }

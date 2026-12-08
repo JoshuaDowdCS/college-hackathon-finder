@@ -1092,7 +1092,10 @@ test('relative JSON-LD event IDs resolve against the fetched page, including on 
   assert.notEqual(firstId, secondId);
   assert.equal(absoluteId, secondId);
   const source = makeCampusIcsSource(config, { fetchPage: async () => markup(cancelled) });
-  assert.deepEqual(await source.fetchLeads(new Date('2028-01-01T12:00:00Z')), {
-    leads: [], withdrawnIds: [firstId],
-  });
+  const result = await source.fetchLeads(new Date('2028-01-01T12:00:00Z'));
+  assert.deepEqual(result.leads, []);
+  assert.deepEqual(result.withdrawnIds, [firstId]);
+  assert.equal(result.legacyWithdrawals.length, 1);
+  assert.equal(result.legacyWithdrawals[0].sourceUrl, homepage);
+  assert.notEqual(result.legacyWithdrawals[0].id, firstId);
 });
