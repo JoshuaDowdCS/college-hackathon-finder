@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { parseMlh } from '../scripts/adapters/mlh.mjs';
 import { editionModel, publicUrl } from '../src/model.mjs';
@@ -29,6 +30,19 @@ test('upcoming catalog query uses shared status logic and only selects verified 
   assert.match(sql,/effective_status/);
   assert.match(sql,/deadline_at,time_zone,organizer_url,application_url,sources/);
   assert.ok(bindings.includes('verified'));
+});
+test('explicit CLI dates must be valid and ordered', () => {
+  for (const args of [
+    ['--from'],
+    ['--through','2020-02-30'],
+    ['--from','2020-02-02','--through','2020-02-01'],
+  ]) {
+    const result = spawnSync(process.execPath,['scripts/upcoming.mjs',...args],{
+      env:{...process.env,CATALOG_READ_URL:''},encoding:'utf8',
+    });
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/Error: (Usage:|--from must be on or before --through)/);
+  }
 });
 test('publication accepts only public fields, official claims and HTTPS URLs', () => {
   const record = fixtureEdition();
