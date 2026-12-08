@@ -25,7 +25,8 @@ async function fetchSource(source) {
     if (!Array.isArray(leads) || !Array.isArray(withdrawnIds) ||
         !leads.every(lead => validId(lead?.id)) || !withdrawnIds.every(validId) ||
         !Array.isArray(legacyWithdrawals) || !legacyWithdrawals.every(item => validId(item?.id) &&
-          typeof item.sourceUrl === 'string' && typeof item.notes === 'string')) {
+          typeof item.sourceUrl === 'string' && typeof item.notes === 'string' &&
+          (item.organizerCandidate === undefined || typeof item.organizerCandidate === 'string'))) {
       throw new Error('Discovery adapter returned invalid updates');
     }
     if (leads.length === 0 && withdrawnIds.length === 0 && !source.allowEmpty) {
@@ -97,8 +98,9 @@ async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, lega
       // Match the recorded URL and parser note before retiring an old row.
       const result = await db.query(`
         UPDATE research.records AS saved SET status='withdrawn', checked_at=$2
-        FROM jsonb_to_recordset($1::jsonb) AS legacy(id text, "sourceUrl" text, notes text)
+        FROM jsonb_to_recordset($1::jsonb) AS legacy(id text, "sourceUrl" text, notes text, "organizerCandidate" text)
         WHERE saved.id=legacy.id AND saved.source_url=legacy."sourceUrl" AND saved.notes=legacy.notes
+          AND (legacy."organizerCandidate" IS NULL OR saved.details->>'organizerCandidate'=legacy."organizerCandidate")
           AND saved.record_type='lead' AND saved.status='unresolved' AND saved.checked_at <= $2
           AND saved.discovery_source_id=$3
       `, [JSON.stringify(legacyWithdrawals), attemptedAt, source.id]);

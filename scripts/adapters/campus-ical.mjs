@@ -379,13 +379,26 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     const block = match[2];
     const title = xmlElement(block, ['title']).slice(0, 161);
     const explicitId = xmlElement(block, ['guid', 'id']);
-    const identity = explicitId || xmlElement(block, ['link']) || block;
+    const explicitLink = xmlElement(block, ['link']);
+    const identity = explicitId || explicitLink || block;
     const leadId = stableId(id, JSON.stringify(['syndication', canonicalFeed, identity]));
     const markLegacy = () => {
-      if (explicitId) {
-        const oldId = stableId(id, explicitId);
-        legacyWithdrawals.set(oldId, { id:oldId, sourceUrl:canonicalFeed, notes:syndicationNote });
+      let linkEvidence;
+      if (!explicitId) {
+        // Old RSS IDs used the element's text verbatim. Require its resolved
+        // URL to point to a same-campus page other than the homepage or feed.
+        if (!explicitLink) return;
+        const eventUrl = new URL(pageEventUrl(explicitLink, sourceUrl));
+        const feedUrl = new URL(canonicalFeed);
+        if ((eventUrl.pathname === '/' && !eventUrl.search && !eventUrl.hash) ||
+            (eventUrl.origin === feedUrl.origin && eventUrl.pathname === feedUrl.pathname)) return;
+        linkEvidence = eventUrl.href;
       }
+      const oldId = stableId(id, identity);
+      legacyWithdrawals.set(oldId, {
+        id:oldId, sourceUrl:canonicalFeed, notes:syndicationNote,
+        ...(linkEvidence ? { organizerCandidate:linkEvidence } : {}),
+      });
     };
     const status = xmlElement(block, ['status', 'eventStatus']).toLowerCase().split(/[\/#]/).at(-1);
     if (['cancelled', 'canceled', 'eventcancelled', 'eventcanceled', 'postponed', 'eventpostponed'].includes(status) || movedTitle.test(title)) {
@@ -402,7 +415,7 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     const endsOn = schemaDate(endValue, timeZone);
     if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
     const linkTag = /<(?:[\w.-]+:)?link\b[^>]*>/i.exec(block)?.[0] ?? '';
-    const link = xmlElement(block, ['link']) || attributes(linkTag).get('href') || '';
+    const link = explicitLink || attributes(linkTag).get('href') || '';
     const organizerCandidate = pageEventUrl(link, sourceUrl);
     markLegacy();
     leads.set(leadId, {

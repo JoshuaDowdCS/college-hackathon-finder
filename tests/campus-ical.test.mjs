@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { discoverCalendarFeeds, discoverCalendarPages, discoverCampusSyndicationFeeds, makeCampusIcsSource, parseCampusHEvents, parseCampusIcs, parseCampusJsonLd, parseCampusMicrodata, parseCampusSyndication } from '../scripts/adapters/campus-ical.mjs';
 import { fetchPublicCalendarText } from '../scripts/adapters/fetch-text.mjs';
@@ -1060,11 +1061,20 @@ test('campus syndication uses the canonical feed URL to scope local item IDs', a
   const scheduled = '<rss><item><guid>local-1</guid><title>Campus Hackathon</title><startDate>2028-01-03</startDate></item></rss>';
   const params = { id: config.id, state: config.state, timeZone: config.timeZone };
   const firstId = parseCampusSyndication(scheduled, { ...params, sourceUrl: first }, range).leads[0].id;
-  const fallback = parseCampusSyndication(cancelled.replace('<guid>local-1</guid>', '<link>/calendar/hackathon</link>'), {
-    ...params, sourceUrl: first,
-  }, range);
-  assert.equal(fallback.withdrawnIds.length, 1);
-  assert.equal(fallback.legacyWithdrawals, undefined);
+  const legacyLink = '/calendar/hackathon';
+  const linkOnly = link => parseCampusSyndication(cancelled.replace('<guid>local-1</guid>',
+    link ? `<link>${link}</link>` : ''), { ...params, sourceUrl: first }, range);
+  const linkedCancellation = linkOnly(legacyLink);
+  assert.equal(linkedCancellation.withdrawnIds.length, 1);
+  const oldId = config.id + '-' + createHash('sha256').update(legacyLink).digest('hex').slice(0,24);
+  assert.deepEqual(linkedCancellation.legacyWithdrawals, [{
+    id:oldId, sourceUrl:first, notes:'Campus public event feed lead. Confirm event details with the organizer.',
+    organizerCandidate:'https://www.fixture.edu/calendar/hackathon',
+  }]);
+  for (const link of ['', '/', '#listing', 'https://unrelated.edu/calendar/hackathon',
+    'https://name:password@www.fixture.edu/calendar/hackathon', 'http://www.fixture.edu/calendar/hackathon']) {
+    assert.equal(linkOnly(link).legacyWithdrawals, undefined, link);
+  }
   const alternateId = parseCampusSyndication(scheduled, {
     ...params, sourceUrl: first + '?utm_source=fixture',
   }, range).leads[0].id;

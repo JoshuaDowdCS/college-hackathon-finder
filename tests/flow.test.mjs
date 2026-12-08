@@ -220,12 +220,12 @@ test('refresh withdraws legacy campus event IDs for the originating feed or page
   const firstFeed = homepage + 'first.rss';
   const secondFeed = homepage + 'second.rss';
   const legacyId = identifier => sourceId + '-' + createHash('sha256').update(identifier).digest('hex').slice(0,24);
-  const rssId = legacyId('shared-legacy-id');
+  const rssId = legacyId('/events/legacy-rss-hackathon');
   const jsonLdId = legacyId('#legacy-hackathon');
   const microdataId = legacyId('Legacy Fixture Hackathon|2028-01-04');
   const activeMicrodata = '<div itemscope itemtype="https://schema.org/Event"><meta itemprop="name" content="Legacy Fixture Hackathon"><time itemprop="startDate" datetime="2028-01-04"></time></div>';
   const canceledJsonLdFallback = '<script type="application/ld+json">{"@type":"Event","name":"Legacy Fixture Hackathon","startDate":"2028-01-04","eventStatus":"https://schema.org/EventCancelled"}</script>';
-  const cancelledRss = '<rss><item><guid>shared-legacy-id</guid><title>Legacy Fixture Hackathon</title><status>cancelled</status></item></rss>';
+  const cancelledRss = '<rss><item><link>/events/legacy-rss-hackathon</link><title>Legacy Fixture Hackathon</title><status>cancelled</status></item></rss>';
   const cancelledJsonLd = '<script type="application/ld+json">{"@type":"Event","@id":"#legacy-hackathon","name":"Legacy Fixture Hackathon","eventStatus":"https://schema.org/EventCancelled"}</script>';
   const config = {
     id:sourceId,campusId:'900001',campusName:'Legacy Fixture College',homepage,state:'CA',timeZone:'America/Los_Angeles',
@@ -240,7 +240,7 @@ test('refresh withdraws legacy campus event IDs for the originating feed or page
     await database(research, db => db.query(`
       INSERT INTO research.records (id,record_type,title,notes,source_url,status,checked_at,details,discovery_source_id)
       VALUES
-        ($1,'lead','Legacy Fixture Hackathon','Campus public event feed lead. Confirm event details with the organizer.',$3,'unresolved','2026-01-01T00:00:00Z','{"startsOn":"2028-01-02"}',$5),
+        ($1,'lead','Legacy Fixture Hackathon','Campus public event feed lead. Confirm event details with the organizer.',$3,'unresolved','2026-01-01T00:00:00Z','{"startsOn":"2028-01-02","organizerCandidate":"https://legacyfixture.edu/events/legacy-rss-hackathon"}',$5),
         ($2,'lead','Legacy Fixture Hackathon','Campus event page lead. Confirm event details with the organizer.',$4,'unresolved','2026-01-01T00:00:00Z','{"startsOn":"2028-01-03"}',$5),
         ($6,'lead','Legacy Fixture Hackathon','Campus event page lead. Confirm event details with the organizer.',$4,'unresolved','2026-01-01T00:00:00Z','{"startsOn":"2028-01-04"}',$5)
     `,[rssId,jsonLdId,firstFeed,homepage,sourceId,microdataId]));
@@ -251,6 +251,20 @@ test('refresh withdraws legacy campus event IDs for the originating feed or page
     const wrong = await database(research,db => refreshSources(db,[wrongFeed]));
     assert.equal(wrong.sources[0].withdrawn,0);
     assert.deepEqual(upcoming(),[rssId,jsonLdId,microdataId]);
+
+    const originalFeed = makeCampusIcsSource(config, {
+      fetchPage:async () => `<a href="${firstFeed}">RSS</a>`,
+      fetchFeed:async () => cancelledRss,
+    });
+    const setRssOrganizer = url => database(research,db => db.query(`
+      UPDATE research.records SET details=jsonb_set(details,'{organizerCandidate}',to_jsonb($2::text))
+      WHERE id=$1
+    `,[rssId,url]));
+    await setRssOrganizer(homepage + 'events/unrelated-hackathon');
+    const wrongOrganizer = await database(research,db => refreshSources(db,[originalFeed]));
+    assert.equal(wrongOrganizer.sources[0].withdrawn,0);
+    assert.deepEqual(upcoming(),[rssId,jsonLdId,microdataId]);
+    await setRssOrganizer(homepage + 'events/legacy-rss-hackathon');
 
     const originalSources = makeCampusIcsSource(config, {
       fetchPage:async () => `<a href="${firstFeed}">RSS</a>${cancelledJsonLd}${activeMicrodata}${canceledJsonLdFallback}`,
