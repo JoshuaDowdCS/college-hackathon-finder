@@ -48,6 +48,40 @@ to select events by start date with inclusive bounds, including past dates.
 `more: true` means the 24-row page is truncated; search by event, campus or city
 to narrow it. Without `--staging`, `CATALOG_READ_URL` from `.env` is used.
 
+## Refresh discovery
+
+After importing IPEDS campuses and running the research migrations, run:
+
+```sh
+node --env-file=.env scripts/refresh.mjs
+npm run --silent upcoming -- --include-leads
+```
+
+The refresh reads the MLH directory and schedule, the HackHQ public dataset,
+and public campus calendars. It checks documented [Localist](https://developer.localist.com/doc/api),
+[Modern Campus](https://involve-support.moderncampus.com/hc/en-us/articles/49080226049549-Events-API-s),
+and [The Events Calendar](https://dev.theeventscalendar.com/knowledgebase/introduction-to-the-events-calendar-rest-api/)
+endpoints. On each campus it checks up to two pages and three linked public
+feeds, including iCalendar, RSS and Atom. It also reads structured event data
+from those same pages. Feed publication dates do not qualify as event dates.
+
+Campus probes use a persisted daily cohort of up to 100 IPEDS institutions,
+interleaving two- and four-year schools. An interrupted cohort resumes before
+rotation. The refresh reports each source separately, exits nonzero on source
+failure, and retains successful results and existing leads. An explicit
+withdrawal stays in the archive and leaves search.
+
+With `--include-leads`, the command still returns the verified catalog in
+`events` and adds `discovery.leadCandidates` from automated sources in
+`RESEARCH_DATABASE_URL`. It applies the same inclusive date bounds and counts
+undated leads separately. The report deduplicates exact source identities
+where supported. Catalog and archive truncation are reported separately.
+The research CLI can show unresolved archive records:
+
+```sh
+npm run --silent research -- search --type lead --status unresolved
+```
+
 ## Checks
 
 ```sh

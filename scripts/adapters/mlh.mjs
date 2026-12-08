@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchText } from './fetch-text.mjs';
 import { publicUrl, states } from '../../src/model.mjs';
 
 export const sourceId = 'mlh-2027';
@@ -32,21 +33,5 @@ export function parseMlh(markup) {
 }
 
 export async function fetchMlh() {
-  const response = await fetch(sourceUrl, {redirect:'error',signal:AbortSignal.timeout(12000)});
-  if (!response.ok || !response.body) throw new Error(`MLH HTTP ${response.status}`);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let markup = '';
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > 2_000_000) {
-      await reader.cancel();
-      throw new Error('MLH response exceeds limit');
-    }
-    markup += decoder.decode(value,{stream:true});
-  }
-  return parseMlh(markup + decoder.decode());
+  return parseMlh(await fetchText(sourceUrl));
 }

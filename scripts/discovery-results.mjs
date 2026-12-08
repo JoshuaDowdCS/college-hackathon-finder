@@ -1,0 +1,122 @@
+import { publicUrl } from '../src/model.mjs';
+import { normalizeSource } from '../src/source-url.mjs';
+
+function day(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+  if (!match) return null;
+  const date = new Date(`${match[1]}T00:00:00Z`);
+  return Number.isNaN(date.valueOf()) || date.toISOString().slice(0,10) !== match[1] ? null : match[1];
+}
+
+function archiveCandidate(row) {
+  const details = row.details ?? {};
+  const startsOn = day(details.startsOn ?? details.starts_on ?? details.startDate ?? details.start_date ?? details.directoryStart);
+  const endsOn = day(details.endsOn ?? details.ends_on ?? details.endDate ?? details.end_date);
+  const organizerUrl = publicUrl.safeParse(details.organizerCandidate).success
+    ? details.organizerCandidate
+    : null;
+  return {
+    id:row.id,
+    kind:'archive-lead',
+    verification:'lead',
+    title:row.title,
+    startsOn,
+    endsOn,
+    location:details.location ?? row.state ?? null,
+    url:organizerUrl ?? row.source_url,
+    source:row.source_url,
+    organizerUrl,
+    note:row.notes,
+  };
+}
+
+function canonical(value) {
+  if (typeof value !== 'string') return null;
+  try { return normalizeSource(value); } catch { return null; }
+}
+
+function titleKey(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase().replace(/\s+/g,' ') : '';
+}
+
+function eventKey(url, startsOn) {
+  const normalized = canonical(url);
+  return normalized && startsOn ? `${normalized}|${startsOn}` : null;
+}
+
+function sourceIdentityKey(url, startsOn, title) {
+  const key = eventKey(url, startsOn);
+  const normalizedTitle = titleKey(title);
+  return key && normalizedTitle ? `${key}|${normalizedTitle}` : null;
+}
+
+export function combineDiscovery({verified,archiveLeads,from,through}) {
+  const dated = [];
+  let undatedArchiveLeads = 0;
+  for (const row of archiveLeads) {
+    const candidate = archiveCandidate(row);
+    if (!candidate.startsOn) {
+      undatedArchiveLeads++;
+      continue;
+    }
+    if ((!from || candidate.startsOn >= from) && (!through || candidate.startsOn <= through)) dated.push(candidate);
+  }
+  const archiveDatedLeads = dated.length;
+  const confirmedEvents = new Map();
+  for (const event of verified) {
+    for (const link of [event.organizer ?? event.organizer_url,event.application ?? event.application_url,...(event.sources ?? []).map(item => item.url)]) {
+      const key = eventKey(link,event.startsOn);
+      if (key) confirmedEvents.set(key,{id:event.id,name:event.name});
+    }
+  }
+  const leads = [];
+  const duplicates = [];
+  const distinctByEvent = new Map();
+  const distinctBySourceIdentity = new Map();
+  let deduplicatedAgainstVerified = 0;
+  for (const candidate of dated) {
+    const organizer = canonical(candidate.organizerUrl);
+    const organizerKey = organizer !== canonical(candidate.source) ? eventKey(organizer,candidate.startsOn) : null;
+    const identityUrls = [...new Set([candidate.organizerUrl,candidate.source].map(canonical).filter(Boolean))];
+    const verified = (organizerKey && confirmedEvents.get(organizerKey)) ??
+      identityUrls.map(url => confirmedEvents.get(`${url}|${candidate.startsOn}`))
+        .find(event => event && titleKey(event.name) === titleKey(candidate.title));
+    const verifiedId = verified?.id;
+    if (verifiedId) {
+      deduplicatedAgainstVerified++;
+      duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',verifiedId,reason:'same canonical URL and start date'});
+      continue;
+    }
+    const identityKeys = identityUrls.map(url => sourceIdentityKey(url,candidate.startsOn,candidate.title)).filter(Boolean);
+    const existing = (organizerKey && distinctByEvent.get(organizerKey)) ??
+      identityKeys.map(key => distinctBySourceIdentity.get(key)).find(Boolean);
+    if (existing) {
+      existing.alsoFrom.push({id:candidate.id,kind:candidate.kind,title:candidate.title,source:candidate.source});
+      duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',leadId:existing.id,reason:'same canonical URL and start date'});
+      continue;
+    }
+    const {organizerUrl, ...visibleCandidate} = candidate;
+    const lead = {...visibleCandidate,alsoFrom:[]};
+    leads.push(lead);
+    if (organizerKey) distinctByEvent.set(organizerKey,lead);
+    for (const key of identityKeys) distinctBySourceIdentity.set(key,lead);
+  }
+  leads.sort((a,b) => a.startsOn.localeCompare(b.startsOn) || a.title.localeCompare(b.title));
+
+  return {
+    window:{from,through},
+    counts:{
+      verified:verified.length,
+      archiveDatedLeads,
+      undatedArchiveLeads,
+      deduplicatedAgainstVerified,
+      deduplicatedWithinLeads:duplicates.filter(item => item.leadId).length,
+      distinctLeadCandidates:leads.length,
+      uniqueInWindow:verified.length+leads.length,
+    },
+    verified,
+    leadCandidates:leads,
+    deduplicated:duplicates,
+  };
+}

@@ -25,14 +25,21 @@ await database(process.env.RESEARCH_DATABASE_URL,db => transaction(db, async () 
       (!note.campus_id || !['found','nothing-found','failed','interrupted'].includes(note.status))) {
       throw new Error('Campus check needs a known campus and a valid outcome');
     }
-    await db.query(`INSERT INTO research.records
+    const { rowCount } = await db.query(`INSERT INTO research.records
       (id,record_type,campus_id,event_id,state,title,aliases,notes,source_url,status,checked_at,details)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
       ON CONFLICT(id) DO UPDATE SET notes=EXCLUDED.notes,title=EXCLUDED.title,aliases=EXCLUDED.aliases,
       source_url=EXCLUDED.source_url,status=EXCLUDED.status,checked_at=EXCLUDED.checked_at,details=EXCLUDED.details
-      WHERE records.record_type=EXCLUDED.record_type AND records.checked_at<=EXCLUDED.checked_at`,
+      WHERE records.discovery_source_id IS NULL AND records.record_type=EXCLUDED.record_type
+        AND records.checked_at<=EXCLUDED.checked_at`,
       [note.id,note.record_type,note.campus_id ?? null,note.event_id ?? null,note.state ?? null,note.title,note.aliases ?? '',
         note.notes,note.source_url ? normalizeSource(note.source_url) : null,note.status,note.checked_at,JSON.stringify(note.details ?? {})]);
+    if (!rowCount) {
+      const collision = await db.query(
+        'SELECT 1 FROM research.records WHERE id=$1 AND discovery_source_id IS NOT NULL', [note.id],
+      );
+      if (collision.rowCount) throw new Error(`Archive note ID belongs to an automated source: ${note.id}`);
+    }
   }
 }));
 console.log(JSON.stringify({records:records.length}));
