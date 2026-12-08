@@ -103,3 +103,37 @@ test('publication, recovery, search, statuses, detail, sitemap and private repor
   await assert.rejects(database(env.CATALOG_READ_URL,db=>db.query('SELECT * FROM intake.reports')), {code:'42501'});
   await assert.rejects(database(env.REPORT_INTAKE_URL,db=>db.query('SELECT * FROM intake.reports')), {code:'42501'});
 });
+
+test('verified CLI start-date windows and directory timed deadlines', {skip: !process.env.FINDER_TEST_OWNER_URL}, async () => {
+  const timed = fixtureEdition({id:'timed-fixture',edition_key:'timed-fixture',name:'Timed Fixture'});
+  timed.deadline_at = `${timed.deadline_on}T20:00:00.000Z`;
+  timed.time_zone = 'America/Los_Angeles';
+  const dated = (id, starts, ends, verification = 'verified') => fixtureEdition({
+    id,edition_key:id,name:'Window Fixture',starts_on:starts,ends_on:ends,
+    deadline_on:null,registration:'unknown',verification,
+  });
+  await database(process.env.FINDER_TEST_PUBLISH_URL,db => publishCatalog(db,[
+    timed,
+    dated('before-window','2020-02-01','2020-02-02'),
+    dated('first-in-window','2020-02-02',null),
+    dated('last-in-window','2020-02-03','2020-02-04'),
+    dated('unverified-in-window','2020-02-03',null,'lead'),
+    dated('after-window','2020-02-04',null),
+  ],[]));
+  const env = {CATALOG_READ_URL:process.env.FINDER_TEST_READ_URL};
+  const directory = await app.request('https://finder.local/?q=Timed+Fixture',{},env);
+  assert.equal(directory.status,200);
+  assert.ok((await directory.text()).includes(`datetime="${timed.deadline_at}"`));
+
+  const upcoming = (...args) => JSON.parse(execFileSync('npm',['run','--silent','upcoming','--',...args],{
+    env:{...process.env,...env},encoding:'utf8',
+  })).events;
+  assert.deepEqual(upcoming('Window Fixture'),[]);
+  assert.deepEqual(upcoming('Window Fixture','--from','2020-02-02','--through','2020-02-03').map(event => event.id),
+    ['first-in-window','last-in-window']);
+  assert.deepEqual(upcoming('--through','2020-02-02','Window Fixture').map(event => event.id),
+    ['before-window','first-in-window']);
+  assert.deepEqual(upcoming('--from','2020-02-03','Window Fixture').map(event => event.id),
+    ['last-in-window','after-window']);
+  assert.equal(upcoming('Timed Fixture')[0].deadline,timed.deadline_at);
+});

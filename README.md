@@ -27,6 +27,27 @@ npm run dev
 Open [the local directory](http://127.0.0.1:8787). Seed data uses the server clock
 to keep example dates current. The local Node server binds to loopback.
 
+## Find upcoming verified hackathons from the Mac
+
+Run this from the primary project checkout. The staging option reads the
+existing private staging reader URL from `.private/staging-role-urls.json` and
+opens a read-only transaction:
+
+```sh
+npm run --silent upcoming -- --staging
+npm run --silent upcoming -- --staging pennapps
+npm run --silent upcoming -- --staging --from 2027-01-01 --through 2027-04-30
+```
+
+The command reuses the directory's published catalog query and status
+calculation, and prints upcoming verified editions with dates, campus/location,
+current registration status, deadlines, organizer/application URLs and
+claim-bearing source links. It does not show unreviewed discovery leads.
+By default, events must start today or later. Use `--from` and/or `--through`
+to select events by start date with inclusive bounds, including past dates.
+`more: true` means the 24-row page is truncated; search by event, campus or city
+to narrow it. Without `--staging`, `CATALOG_READ_URL` from `.env` is used.
+
 ## Checks
 
 ```sh

@@ -11,6 +11,7 @@
     "dev": "node --env-file-if-exists=.env src/dev.mjs",
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",
     "research": "node --env-file-if-exists=.env scripts/research.mjs",
+    "upcoming": "node --env-file-if-exists=.env scripts/upcoming.mjs",
     "publish": "node --env-file-if-exists=.env scripts/publish.mjs",
     "build": "wrangler deploy --env staging --dry-run"
   },
