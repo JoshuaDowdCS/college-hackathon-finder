@@ -71,51 +71,11 @@ rotation. The refresh reports each source separately, exits nonzero on source
 failure, and retains successful results and existing leads. An explicit
 withdrawal stays in the archive and leaves search.
 
-### IPEDS web search pilot
+### Search cost policy
 
-Finder can search a fixed pilot of 100 IPEDS institutions using [Brave Search](https://api-dashboard.search.brave.com/api-reference/web/search/get).
-Set `BRAVE_SEARCH_API_KEY` in the private process environment or local
-`.env`, then set `BRAVE_SEARCH_LIVE=1` and a positive
-`BRAVE_SEARCH_MONTHLY_BUDGET` amount in USD before running the same refresh.
-Persistent search-derived leads also require
-`BRAVE_SEARCH_RETENTION_AUTHORIZED=1`. Set that only after obtaining written
-authorization from Brave that covers both deriving Finder lead records from
-Search Results and persisting those derived fields. The
-[current Search API terms](https://api-dashboard.search.brave.com/terms-of-service)
-prohibit storing, caching, or creating a database of Search Results beyond
-transient storage required to operate the application, and prohibit creating
-derivative works of Search Results. Finder's research leads are persistent and
-include fields derived from those results, so the key, live switch, and budget
-alone do not enable Brave. Without the retention authorization setting, refresh
-records the source as unsupported and makes no Brave request or lead write.
-Finder reserves $0.005 per query against that UTC-month budget before calling
-Brave. Without those settings, regular calendar discovery continues and Finder
-makes no Brave request. Keep the key out of
-source control, shell arguments, and scheduler logs.
-
-The pilot sends one bounded U.S. web query for each due school and follows at
-most one organizer or campus result. The default per-refresh cap is eight
-queries. Set `BRAVE_SEARCH_MAX_PER_REFRESH` from 1 to 8 to lower the cap. At
-first use, Finder selects 100 eligible schools deterministically across U.S.
-regions and two- and four-year institutions. It waits to start if there are
-fewer than 100 eligible schools. Progress resumes against the same stored
-roster until all 100 succeed. Calendar discovery rotates independently,
-including when Brave is disabled, stalled, or out of budget. Completion stops
-Brave queries. Failed or interrupted calls cool down
-for six hours before another attempt. Concurrent refreshes reserve each
-eligible campus attempt before calling Brave. Interrupted or failed calls retain
-their budget reservation because the provider may still charge for them. The refresh starts no new Brave
-requests after its first 90 seconds.
-
-Search-result titles, descriptions, and URLs are kept as unresolved leads.
-Only explicit event dates on a matching campus or organizer page count as
-dated evidence. Search snippet dates and publication timestamps do not count
-as dates. Undated leads remain in the research archive.
-
-The `webSearch` summary reports queries, page requests and failures, completed
-and pending schools, and estimated search cost at $5 per 1,000 Brave queries.
-A 100-query pilot is about $0.50 before credits. Check
-[Brave pricing](https://brave.com/search/api/#pricing) before enabling billing.
+Paid web search remains disabled so the project operates at $0. Do not set
+Brave credentials, the live switch, a query budget, or retention authorization.
+The refresh uses the public event directories and campus feeds described above.
 
 With `--include-leads`, the command still returns the verified catalog in
 `events` and adds `discovery.leadCandidates` from automated sources in

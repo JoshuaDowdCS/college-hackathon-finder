@@ -1,5 +1,35 @@
 # Operations
 
+## Keep operation at $0
+
+The project must remain on no-cost service plans. Keep both Neon databases on
+the Free plan and the Worker on Cloudflare Workers Free. Do not upgrade a plan,
+enable a paid add-on, use metered credits, permit overages, or set up automatic
+top-ups. Recheck the provider's current limits before changing this deployment.
+
+Before each deployment, verify in the provider dashboards that both Neon
+projects and the Cloudflare Workers account still show Free. Keep the GitHub
+repository public and its jobs on standard GitHub-hosted runners. If a plan or
+the hard-stop behavior cannot be confirmed, do not run hosted refreshes or
+deploy; keep the service stopped until a no-cost configuration is verified.
+
+Neon's Free plan currently includes 100 CU-hours per project each month and
+1 GB of Postgres storage per project. The project must stay within those limits
+and any other Free-plan quotas. Cloudflare Workers Free includes 100,000
+requests per day; Hyperdrive includes 100,000 database statements per day and
+10 configurations per account. Cloudflare's Free Observability allowance is
+0.5 GB of ingestion per day. Cloudflare documents requests beyond the Workers
+and Hyperdrive caps as failing, with quotas resetting daily; additional Free
+Observability ingestion is unavailable. Treat a Neon quota warning or
+suspension as a stop condition and wait for the Free quota to reset. Never
+upgrade, enable paid usage, or add a larger runner to restore service. CI and
+releases must not provision paid services.
+
+References: [Neon Free plan](https://neon.com/blog/neon-free-plan-1-gb-per-project),
+[Cloudflare Workers and Hyperdrive pricing](https://developers.cloudflare.com/workers/platform/pricing/),
+[Cloudflare Observability pricing](https://developers.cloudflare.com/observability/pricing/),
+and [GitHub standard runners for public repositories](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job).
+
 ## Provision the Worker environments
 
 Use separate staging and production PostgreSQL databases and short-scope
@@ -42,9 +72,11 @@ A failed catalog transaction preserves the previous state.
 
 ## Backup and restore
 
-Use database-provider automated backups where available and a periodic
-`pg_dump -Fc --no-owner --no-acl` with separately encrypted storage for catalog
-and research snapshots. Keep credentials and archives outside the checkout.
+Use only backup features included in the current no-cost plan. Create a periodic
+`pg_dump -Fc --no-owner --no-acl` for catalog and research snapshots, and store
+it on already available encrypted local storage outside the checkout. Do not
+add paid backup, storage, or retention services. Keep credentials and archives
+outside the checkout.
 Preserve the private state root, including steering, backlog, run log and active
 checkpoints. Record the code revision and database migration revision with the
 backup. Take backups after reviewed imports and before live migrations.
