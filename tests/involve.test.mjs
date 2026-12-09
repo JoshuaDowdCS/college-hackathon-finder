@@ -115,6 +115,7 @@ test('Involve descriptions qualify generic event titles from bounded visible eve
         event({ eventNoSqlId: 'a86d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Spring Technology Week', description: '<p>The hackathon is scheduled for April 5, and registration opens next week.</p>' }),
         event({ eventNoSqlId: 'a96d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus Lecture Series', description: '<p>A hackathon was scheduled for April 5 last year; join our unrelated campus lecture.</p>' }),
         event({ eventNoSqlId: 'aa6d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Innovation Forum', description: '<p>Our panel about hackathons is scheduled for April 5.</p>' }),
+        event({ eventNoSqlId: 'ab6d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus Events', description: '<p>Our hackathon panel is scheduled for April 5.</p>' }),
         event({ eventNoSqlId: 'f16d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Weekend Build Meetup', description: '<p>Join our hackathon and build projects this weekend.</p>' }),
         event({ eventNoSqlId: 'f26d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Student Project Competition', description: '<p>Students compete in hackathons and build projects.</p>' }),
         event({ eventNoSqlId: 'd16d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus History Talk', description: '<p>Our speaker once competed in a hackathon before beginning this unrelated lecture series.</p>' }),

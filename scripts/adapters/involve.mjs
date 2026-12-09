@@ -47,6 +47,7 @@ const retrospectiveContext = /\b(?:history|historical|retrospective)\s+(?:of|abo
 const supportingDescription = /\b(?:info(?:rmation)?\s+session|orientation|workshop|applications?\s+(?:open|close|deadline|window)|application\s+(?:launch|deadline|window)|interest\s+(?:form|meeting)|q\s*&\s*a)\b/i;
 const topicDiscussionLead = /\b(?:panel|talk|lecture|discussion|seminar|webinar)\b.{0,60}\b(?:about|on|regarding|concerning)\b.{0,60}\b(?<topic>hack\s*athons?)\b/i;
 const topicDiscussionTail = /\b(?:about|on|regarding|concerning)\s+(?<topic>hack\s*athons?)\b.{0,60}\b(?:panel|talk|lecture|discussion|seminar|webinar)\b/i;
+const hackathonDiscussionCompound = /\bhack\s*athons?\s+(?:panel|talk|lecture|discussion|seminar|webinar)\b|\b(?:panel|talk|lecture|discussion|seminar|webinar)\s+hack\s*athons?\b/i;
 
 function descriptionText(description) {
   if (typeof description !== 'string' || description.length > descriptionMaxRawLength) return '';
@@ -111,7 +112,8 @@ function descriptionQualifies(description) {
   // Keep the hackathon reference, event context, and exclusions together so
   // unrelated sentences in one description cannot qualify each other.
   return text.split(/[.!?;\n]+|,\s*\b(?:and|but|or)\b/i).some(clause => descriptionHackathon.test(clause) &&
-    !retrospectiveContext.test(clause) && !supportingDescription.test(clause) && !isTopicDiscussion(clause) &&
+    !retrospectiveContext.test(clause) && !supportingDescription.test(clause) &&
+    !hackathonDiscussionCompound.test(clause) && !isTopicDiscussion(clause) &&
     (positiveParticipation.test(clause) || teamCompetition.test(clause)));
 }
 
