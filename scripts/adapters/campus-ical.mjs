@@ -13,7 +13,6 @@ const descriptionNegation = /\b(?:no|not|isn't|is\s+not|never)\s+(?:(?:a|an|the)
 const descriptionRecurring = /\b(?:hack(?:athon|fest|day)|data[\s-]*thon|build[\s-]*athon|make[\s-]*athon|code[\s-]*fest|[\w-]+hack)\b[^,.!?;\n]{0,64}\b(?:weekly|biweekly|monthly|quarterly|annually|recurring|ongoing|every\s+(?:week|month|quarter|year|semester))\b|\b(?:weekly|biweekly|monthly|quarterly|annually|recurring|ongoing|every\s+(?:week|month|quarter|year|semester))\b[^,.!?;\n]{0,64}\b(?:hack(?:athon|fest|day)|data[\s-]*thon|build[\s-]*athon|make[\s-]*athon|code[\s-]*fest|[\w-]+hack)\b|\b(?:hack(?:athon|fest|day)\s+(?:club|society|series)|(?:club|society|series)\s+(?:for|of|about)\s+hack(?:athons?|fests?|days?))\b/i;
 const eventContext = /\b(?:join|participat\w*|compete\w*|competition|build|create|make|team|teams|challenge|attend|register|collaborat\w*|innovate\w*)\b/i;
 const movedTitle = /^\s*\[?(?:canceled|cancelled|postponed)\b/i;
-const lookaheadDays = 365;
 const maxFeeds = 3;
 const maxCampusPages = 2;
 const maxYearlyOccurrences = 8;
@@ -277,6 +276,17 @@ function validDate(value) {
 
 function localDate(date, timeZone) {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
+function shiftUtcCalendarYear(date, amount) {
+  const [year, month, day] = date.split('-').map(Number);
+  const targetYear = year + amount;
+  const targetDay = Math.min(day, new Date(Date.UTC(targetYear, month, 0)).getUTCDate());
+  return `${String(targetYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
+function nextUtcDay(date) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 }
 
 function normalizedEventKey(lead) {
@@ -1121,8 +1131,9 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
         }
       }
       const boundedFeeds = [...feeds].slice(0, maxFeeds);
-      const today = localDate(now, timeZone);
-      const through = new Date(Date.parse(`${today}T00:00:00Z`) + lookaheadDays * 86_400_000).toISOString().slice(0, 10);
+      const utcToday = now.toISOString().slice(0, 10);
+      const today = shiftUtcCalendarYear(utcToday, -1);
+      const through = nextUtcDay(shiftUtcCalendarYear(utcToday, 1));
       const leads = new Map();
       const withdrawnIds = new Set();
       const legacyWithdrawals = [];

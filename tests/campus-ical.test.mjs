@@ -187,6 +187,52 @@ test('campus iCalendar source fetches linked event pages after the homepage feed
   assert.ok(result.leads.some(lead => lead.title === 'Linked Page Hackathon'));
 });
 
+test('campus sources retain the inclusive UTC rolling year while excluding dates beyond either edge', async () => {
+  const icsUrl = 'https://www.fixture.edu/events/calendar.ics';
+  const rssUrl = 'https://www.fixture.edu/events/feed.rss';
+  const pageUrl = 'https://www.fixture.edu/events';
+  const markup = `<a href="${icsUrl}">iCal</a>
+    <link rel="alternate" type="application/rss+xml" href="${rssUrl}">
+    <a href="${pageUrl}">Events</a>`;
+  const jsonLd = events => `<script type="application/ld+json">${JSON.stringify({ '@graph': events })}</script>`;
+  const source = makeCampusIcsSource(config, {
+    fetchPage: async url => url === homepage ? markup : jsonLd([
+      { '@type': 'Event', name: 'Future Boundary Hackathon', startDate: '2029-03-01' },
+      { '@type': 'Event', name: 'After Window Hackathon', startDate: '2029-03-02' },
+    ]),
+    fetchFeed: async url => url === icsUrl
+      ? calendar(`BEGIN:VEVENT\nUID:prior-window\nDTSTART;VALUE=DATE:20270301\nSUMMARY:Prior Window Hackathon\nEND:VEVENT`)
+      : `<rss><channel><item><guid>outside-lower</guid><title>Before Window Hackathon</title><startDate>2027-02-28</startDate></item></channel></rss>`,
+  });
+
+  const result = await source.fetchLeads(new Date('2028-03-01T01:00:00Z'));
+
+  assert.deepEqual(result.leads.map(lead => lead.title).sort(), [
+    'Future Boundary Hackathon', 'Prior Window Hackathon',
+  ]);
+  assert.deepEqual(result.leads.map(lead => lead.details.startsOn).sort(), ['2027-03-01', '2029-03-01']);
+});
+
+test('campus source clamps leap-day anniversaries at both inclusive UTC boundaries', async () => {
+  const events = [
+    ['before-lower', '20270227', 'Before Leap Window Hackathon'],
+    ['lower', '20270228', 'Lower Leap Boundary Hackathon'],
+    ['upper', '20290228', 'Upper Leap Boundary Hackathon'],
+    ['after-upper', '20290301', 'After Leap Window Hackathon'],
+  ].map(([uid, date, title]) => `BEGIN:VEVENT\nUID:${uid}\nDTSTART;VALUE=DATE:${date}\nSUMMARY:${title}\nEND:VEVENT`).join('\n');
+  const source = makeCampusIcsSource(config, {
+    fetchPage: async () => '<a href="https://www.fixture.edu/events/leap.ics">iCal</a>',
+    fetchFeed: async () => calendar(events),
+  });
+
+  const result = await source.fetchLeads(new Date('2028-02-29T12:00:00Z'));
+
+  assert.deepEqual(result.leads.map(lead => [lead.title, lead.details.startsOn]).sort(), [
+    ['Lower Leap Boundary Hackathon', '2027-02-28'],
+    ['Upper Leap Boundary Hackathon', '2029-02-28'],
+  ]);
+});
+
 test('campus syndication discovery requires RSS or Atom evidence for XML links', () => {
   const markup = `<a href="/academics/data.xml">Event feed</a>
     <a href="/feeds/weekly.xml">Atom feed</a>
