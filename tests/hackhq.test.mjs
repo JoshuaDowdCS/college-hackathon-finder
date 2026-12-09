@@ -51,6 +51,15 @@ test('HackHQ uses a UTC rolling window and retains inactive ended editions', () 
   assert.deepEqual(result.withdrawnIds, []);
 });
 
+test('HackHQ clamps leap-day coverage bounds to the last valid target day', () => {
+  const leapDayParse = records => parseHackHq(JSON.stringify(records), '2024-02-29');
+  const from = { ...listing, startDate: '2023-02-28', endDate: null };
+  const through = { ...listing, id: '5e18f18e-f5b0-49ae-9ea4-bd150ac9876c', startDate: '2025-02-28', endDate: null };
+  const before = { ...listing, id: '7d5b58ef-c1a1-4da9-a82c-90f966c1a114', startDate: '2023-02-27', endDate: null };
+  const after = { ...listing, id: 'd3a5dbe8-9f3f-4c9c-9ccf-e8f9df8d250a', startDate: '2025-03-01', endDate: null };
+  assert.deepEqual(leapDayParse([from, through, before, after]).leads.map(row => row.details.startsOn), [from.startDate, through.startDate]);
+});
+
 test('HackHQ preserves explicit withdrawals even if duplicate active rows exist', () => {
   assert.deepEqual(parse([listing, {
     id: listing.id, source: listing.source, is_visible: false,

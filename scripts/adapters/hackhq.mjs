@@ -26,8 +26,10 @@ function coverageWindow(today) {
     throw new TypeError('HackHQ date must be a valid UTC calendar day');
   }
   const shiftYear = amount => {
-    const shifted = new Date(date);
-    shifted.setUTCFullYear(shifted.getUTCFullYear() + amount);
+    const year = date.getUTCFullYear() + amount;
+    const month = date.getUTCMonth();
+    const day = Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+    const shifted = new Date(Date.UTC(year, month, day));
     return shifted.toISOString().slice(0, 10);
   };
   return { from: shiftYear(-1), through: shiftYear(1) };
