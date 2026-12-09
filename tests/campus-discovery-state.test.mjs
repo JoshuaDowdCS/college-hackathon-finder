@@ -317,10 +317,9 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         ON CONFLICT(id) DO NOTHING`, [campusIds]);
       await db.query(`INSERT INTO research.livewhale_progress(campus_id,version,progress)
         SELECT id,1,'{"complete":true}'::jsonb FROM unnest($1::text[]) AS id`, [campusIds]);
-      await db.query(`INSERT INTO research.source_health (id,last_attempt,error) VALUES ($1,now()-interval '1 hour','attempt reserved')`,
-        [searchIds[0]]);
-      await db.query(`INSERT INTO research.source_health(id,last_attempt)
-        SELECT id,now()-interval '1 hour' FROM unnest($1::text[]) AS id`,[searchIds.slice(1,4)]);
+      await db.query(`INSERT INTO research.source_health(id,last_attempt,error)
+        SELECT 'websearch-' || id,now()-interval '1 hour','attempt reserved'
+        FROM unnest($1::text[]) AS id`,[pilotIds]);
       await db.query(`INSERT INTO research.brave_search_pilot(singleton,campus_ids,started_at)
         VALUES (TRUE,$1,now()-interval '2 hours')`,[pilotIds]);
       const runRefresh = async (expectedCampus, budget = '10', check = () => {}) => {
@@ -372,12 +371,11 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
       assert.notDeepEqual(rotated.campus_ids,active,'disabled Brave must not block normal feed rotation');
       const { rows:[pilotWhileDisabled] } = await db.query('SELECT campus_ids,completed_at FROM research.brave_search_pilot');
       assert.deepEqual(pilotWhileDisabled,{ campus_ids:pilotIds, completed_at:null },'disabled refresh preserves the seeded pilot');
+      await db.query(`UPDATE research.source_health SET last_success=now()-interval '1 hour',error=NULL
+        WHERE id=ANY($1::text[])`,[alreadyChecked.map(id => `websearch-${id}`)]);
       await db.query('DELETE FROM research.source_health WHERE id=ANY($1::text[])',[searchIds.slice(1,4)]);
       await db.query(`UPDATE research.campus_discovery_state
         SET campus_ids=$1, started_at=now()-interval '2 hours' WHERE id=$2`,[active,cohortId]);
-      await db.query(`INSERT INTO research.source_health(id,last_attempt,last_success)
-        SELECT 'websearch-' || id,now()-interval '1 hour',now()-interval '1 hour'
-        FROM unnest($1::text[]) AS id`,[alreadyChecked]);
       assert.deepEqual(await runRefresh(pending),
         [{ source: searchIds[1], status: 'ok', leads: 1, withdrawn: 0 }]);
       const { rows: deferredAttempts } = await db.query(
