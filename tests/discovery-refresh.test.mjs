@@ -95,10 +95,11 @@ test('interleaved campus sources persist leads when a base source fails', { skip
       assert.equal(byId.get(campusId).consecutive_failures, 0);
 
       const records = await db.query(
-        'SELECT title,status,discovery_source_id FROM research.records WHERE id=$1', [leadId],
+        'SELECT title,status,source_url,discovery_source_id FROM research.records WHERE id=$1', [leadId],
       );
       assert.deepEqual(records.rows, [{
-        title: 'Synthetic Campus Hackathon', status: 'unresolved', discovery_source_id: campusId,
+        title: 'Synthetic Campus Hackathon', status: 'unresolved',
+        source_url: 'https://campus.fixture.test/event', discovery_source_id: campusId,
       }]);
     } finally {
       await db.query('DELETE FROM research.records WHERE id=$1', [leadId]);
