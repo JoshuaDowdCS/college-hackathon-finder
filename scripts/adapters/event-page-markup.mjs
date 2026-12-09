@@ -9,6 +9,8 @@ const htmlNamespace = 'http://www.w3.org/1999/xhtml';
 export function readEventPageMarkup(markup) {
   if (typeof markup !== 'string' || markup.length > 2_000_000) throw new Error('Invalid campus event page');
   const scripts = [];
+  const timeElements = [];
+  let timeElementsTruncated = false;
   const text = [];
   const pending = [[parse(markup), false, false]];
   let nodes = 0;
@@ -22,6 +24,19 @@ export function readEventPageMarkup(markup) {
       ['hidden', 'inert'].includes(name) ||
       name === 'aria-hidden' && value.toLowerCase() === 'true' ||
       name === 'style' && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i.test(value))) continue;
+    if (node.tagName === 'time' && withinBody && !boilerplate) {
+      const datetime = attributes.find(attribute => attribute.name === 'datetime')?.value ?? null;
+      const stack = [...(node.childNodes ?? [])];
+      let elementText = '';
+      let descendants = 0;
+      while (stack.length && elementText.length < 160 && descendants++ < 512) {
+        const child = stack.pop();
+        if (child.nodeName === '#text') elementText += child.value ?? '';
+        else stack.push(...(child.childNodes ?? []));
+      }
+      if (timeElements.length < 256) timeElements.push({ datetime, text: elementText.slice(0, 160) });
+      else timeElementsTruncated = true;
+    }
     if (node.tagName === 'script') {
       if (!attributes.some(attribute => attribute.name === 'src') &&
           attributes.some(({ name, value }) => name === 'type' && value.trim().toLowerCase() === 'application/ld+json')) {
@@ -37,5 +52,5 @@ export function readEventPageMarkup(markup) {
     const children = node.childNodes ?? [];
     for (let i = children.length - 1; i >= 0; i--) pending.push([children[i], withinBody || node.tagName === 'body', boilerplate || boilerplateTags.has(node.tagName)]);
   }
-  return { scripts, visibleText: text.join(' ') };
+  return { scripts, visibleText: text.join(' '), timeElements, timeElementsTruncated };
 }
