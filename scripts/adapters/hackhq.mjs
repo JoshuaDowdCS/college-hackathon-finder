@@ -20,7 +20,23 @@ const listing = identity.extend({
   endDate: z.iso.date().nullish(),
 });
 
+function coverageWindow(today) {
+  const date = new Date(`${today}T00:00:00Z`);
+  if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== today) {
+    throw new TypeError('HackHQ date must be a valid UTC calendar day');
+  }
+  const shiftYear = amount => {
+    const year = date.getUTCFullYear() + amount;
+    const month = date.getUTCMonth();
+    const day = Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+    const shifted = new Date(Date.UTC(year, month, day));
+    return shifted.toISOString().slice(0, 10);
+  };
+  return { from: shiftYear(-1), through: shiftYear(1) };
+}
+
 export function parseHackHq(markup, today) {
+  const window = coverageWindow(today);
   const rows = feed.parse(JSON.parse(markup));
   const leads = new Map();
   const withdrawnIds = new Set();
@@ -41,9 +57,9 @@ export function parseHackHq(markup, today) {
     const { data } = listing.safeParse(row);
     if (!data) continue;
     recognized = true;
-    if (!data.active) continue;
     const { startDate, endDate } = data;
-    if (!startDate || (endDate && endDate < startDate) || (endDate ?? startDate) < today) continue;
+    if (!startDate || startDate < window.from || startDate > window.through ||
+        (endDate && endDate < startDate)) continue;
     const location = data.locations.find(value => stateSuffix.test(value));
     if (!location) continue;
 
