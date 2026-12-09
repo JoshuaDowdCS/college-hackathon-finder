@@ -124,6 +124,41 @@ export async function fetchPublicHttpsText(input, { timeoutMs = 5000, resolveHos
   });
 }
 
+export async function fetchPublicHttpsResponse(input, { timeoutMs = 3000, resolveHost = lookup, requestHttps = httpsRequest } = {}) {
+  const url = publicHttpsUrl(input);
+  if (!url || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) {
+    throw new Error('Invalid public HTTPS request');
+  }
+  let dnsTimer;
+  const answer = await Promise.race([
+    resolveHost(url.hostname, { family: 4 }),
+    new Promise((_, reject) => { dnsTimer = setTimeout(() => reject(new Error('Organizer DNS lookup timed out')), 1000); }),
+  ]).finally(() => clearTimeout(dnsTimer));
+  if (!isPublicIPv4(answer?.address)) throw new Error('Organizer host did not resolve to a public IPv4 address');
+
+  return new Promise((resolve, reject) => {
+    const request = requestHttps(url, {
+      method: 'GET',
+      agent: false,
+      family: 4,
+      headers: { accept: 'text/html, application/xhtml+xml;q=0.9' },
+      lookup: pinnedIPv4Lookup(answer.address),
+      servername: url.hostname,
+      signal: AbortSignal.timeout(timeoutMs),
+    }, response => {
+      const statusCode = response.statusCode;
+      const location = response.headers?.location;
+      response.on('error', () => {});
+      response.destroy();
+      if (!Number.isInteger(statusCode)) reject(new Error('Organizer returned an invalid HTTP status'));
+      else resolve({ statusCode, ...(typeof location === 'string' ? { location } : {}) });
+    });
+    request.setTimeout(timeoutMs, () => request.destroy(new Error('Organizer request timed out')));
+    request.on('error', reject);
+    request.end();
+  });
+}
+
 export async function fetchPublicEduText(input, { timeoutMs = 5000, accept = 'application/json' } = {}) {
   const url = new URL(input);
   if (url.protocol !== 'https:' || url.port || url.username || url.password || !campusBaseHost(url.hostname) ||

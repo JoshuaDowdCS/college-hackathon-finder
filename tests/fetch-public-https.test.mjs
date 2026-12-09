@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { fetchPublicHttpsText } from '../scripts/adapters/fetch-text.mjs';
+import { fetchPublicHttpsResponse, fetchPublicHttpsText } from '../scripts/adapters/fetch-text.mjs';
 
 const page = 'https://organizer.example.org/fixture-hacks';
 
@@ -64,6 +64,48 @@ test('public HTTPS fetch pins the validated IPv4 and never follows a redirect', 
   await assert.rejects(fetchPublicHttpsText(page, options), /HTTP 302/);
   assert.equal(options.resolveHost.mock.callCount(), 1);
   assert.equal(options.requestHttps.mock.callCount(), 1);
+});
+
+test('pinned HTTPS response probe returns one redirect without following it or reading its body', async t => {
+  const resolveHost = t.mock.fn(async hostname => {
+    assert.equal(hostname, 'organizer.example.org');
+    return { address: '93.184.216.34', family: 4 };
+  });
+  const requestHttps = t.mock.fn((url, options, onResponse) => {
+    assert.equal(url.href, page);
+    assert.equal(options.method, 'GET');
+    assert.equal(options.family, 4);
+    assert.equal(options.agent, false);
+    options.lookup('ignored.example.org', {}, (error, address, family) => {
+      assert.equal(error, null);
+      assert.equal(address, '93.184.216.34');
+      assert.equal(family, 4);
+    });
+    const request = new EventEmitter();
+    const response = new EventEmitter();
+    response.statusCode = 302;
+    response.headers = { location: 'https://organizer.example.org/next' };
+    response.destroy = () => {};
+    request.setTimeout = timeout => assert.equal(timeout, 3000);
+    request.destroy = error => request.emit('error', error);
+    request.end = () => onResponse(response);
+    return request;
+  });
+  assert.deepEqual(await fetchPublicHttpsResponse(page, { resolveHost, requestHttps }), {
+    statusCode: 302,
+    location: 'https://organizer.example.org/next',
+  });
+  assert.equal(requestHttps.mock.callCount(), 1);
+});
+
+test('pinned HTTPS response probe rejects insecure URLs and private DNS answers before connecting', async () => {
+  const unexpected = () => assert.fail('Unexpected outbound request');
+  await assert.rejects(fetchPublicHttpsResponse('http://organizer.example.org/', {
+    resolveHost: unexpected, requestHttps: unexpected,
+  }), /Invalid public HTTPS request/);
+  await assert.rejects(fetchPublicHttpsResponse(page, {
+    resolveHost: async () => ({ address: '127.0.0.1' }), requestHttps: unexpected,
+  }), /did not resolve to a public IPv4 address/);
 });
 
 test('public HTTPS fetch decodes split UTF-8 bytes and caps the response by raw bytes', async t => {

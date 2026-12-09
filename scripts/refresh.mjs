@@ -3,6 +3,7 @@ import { fetchMlh, sourceId, sourceUrl } from './adapters/mlh.mjs';
 import { fetchMlhSchedule, mlhScheduleSourceId, mlhScheduleUrl } from './adapters/mlh-schedule.mjs';
 import { hackHqSource } from './adapters/hackhq.mjs';
 import { hackathonListingsSource } from './adapters/hackathon-listings.mjs';
+import { hackClubHackathonsSource } from './adapters/hackclub-hackathons.mjs';
 import { makeLocalistSource } from './adapters/localist.mjs';
 import { fetchPublicEduText } from './adapters/fetch-text.mjs';
 import { makeInvolveSource } from './adapters/involve.mjs';
@@ -41,6 +42,7 @@ const sources = [
   },
   hackHqSource,
   hackathonListingsSource,
+  hackClubHackathonsSource,
   ...campusCalendars.map(campus => ({ ...makeLocalistSource(campus), campusId: campus.campusId, campusName: campus.campusName })),
 ];
 const braveMetrics = { queries: 0, pageRequests: 0, pageFailures: 0, budgetExhausted: false };
