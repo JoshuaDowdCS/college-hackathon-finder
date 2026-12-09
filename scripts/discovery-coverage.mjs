@@ -64,7 +64,7 @@ export function scoreCoverage(expected, output, window) {
       [row.name, ...(row.aliases ?? [])].some(title => matches(title, verifiedLinks(row))));
     const lead = !verified && leadRows.some(row => inWindow(row.startsOn, window) && (
       matches(row.title, [row.url, row.source]) ||
-      (row.alsoFrom ?? []).some(extra => matches(extra.title, [row.url, extra.source]))
+      (row.alsoFrom ?? []).some(extra => matches(extra.title, [extra.url, extra.source]))
     ));
     return { school, event, status: verified ? 'verified' : lead ? 'lead' : 'missing' };
   });

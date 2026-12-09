@@ -79,6 +79,27 @@ test('a collapsed alias cannot borrow the primary source URL for its title', () 
   assert.equal(statuses[14], 'missing');
 });
 
+test('a collapsed lead title matches its own organizer URL', () => {
+  const output = {
+    query: null,
+    window,
+    verified: [],
+    leadCandidates: [{
+      title: 'Unrelated primary title',
+      url: 'https://primary.example.test/events/other',
+      source: 'https://directory.example.test/listing',
+      startsOn: window.from,
+      alsoFrom: [{
+        title: expected[15].event,
+        url: expected[15].urls[0],
+        source: 'https://directory.example.test/listing',
+      }],
+    }],
+  };
+  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  assert.equal(statuses[15], 'lead');
+});
+
 test('the organizer site root matches a deeper path on that same host', () => {
   const output = {
     query: null,

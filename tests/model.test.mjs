@@ -195,6 +195,29 @@ test('alias overflow leaves an extra same-event title scoreable as a lead', () =
   assert.equal(result.leadCandidates.length,1);
   assert.equal(result.leadCandidates[0].title,'Overflow Hacks');
 });
+test('a lead whose organizer is only the verified application URL remains scoreable', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-application',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://official.example.org/events/42',application:'https://apply.example.org/form/42',sources:[]}],
+    archiveLeads:[{id:'application-candidate',title:'Fixture College Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://apply.example.org/form/42'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.leadCandidates.length,1);
+  assert.equal(result.leadCandidates[0].url,'https://apply.example.org/form/42');
+});
+test('collapsed lead titles keep their own organizer and source URLs', () => {
+  const result = combineDiscovery({
+    verified:[],
+    archiveLeads:[
+      {id:'first-source',title:'Fixture College Hacks',source_url:'https://directory.example.org/listing',details:{startsOn:'2027-02-01',organizerCandidate:'https://first.example.org/events/1'}},
+      {id:'second-source',title:'Fixture College Hacks',source_url:'https://directory.example.org/listing',details:{startsOn:'2027-02-01',organizerCandidate:'https://second.example.org/events/2'}},
+    ],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.leadCandidates.length,1);
+  assert.deepEqual(result.leadCandidates[0].alsoFrom.map(({title,url,source}) => ({title,url,source})),[
+    {title:'Fixture College Hacks',url:'https://second.example.org/events/2',source:'https://directory.example.org/listing'},
+  ]);
+});
 test('same-day feed records with different titles remain distinct on a shared listing', () => {
   const result = combineDiscovery({
     verified:[],

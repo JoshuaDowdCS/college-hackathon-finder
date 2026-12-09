@@ -77,7 +77,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
   const archiveDatedLeads = dated.length;
   const confirmedEvents = new Map();
   for (const event of verified) {
-    for (const link of [event.organizer ?? event.organizer_url,event.application ?? event.application_url,...(event.sources ?? []).map(item => item.url)]) {
+    for (const link of [event.organizer ?? event.organizer_url,...(event.sources ?? []).map(item => item.url)]) {
       for (const preserveFragment of [false, true]) {
         const key = eventKey(link,event.startsOn,preserveFragment);
         if (key) {
@@ -131,7 +131,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
     const existing = (organizerKey && distinctByEvent.get(organizerKey)) ??
       identityKeys.map(key => distinctBySourceIdentity.get(key)).find(Boolean);
     if (existing) {
-      existing.alsoFrom.push({id:candidate.id,kind:candidate.kind,title:candidate.title,source:candidate.source});
+      existing.alsoFrom.push({id:candidate.id,kind:candidate.kind,title:candidate.title,url:candidate.url,source:candidate.source});
       duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',leadId:existing.id,reason:'same canonical URL and start date'});
       continue;
     }
