@@ -1114,3 +1114,21 @@ test('relative JSON-LD event IDs resolve against the fetched page, including on 
   assert.equal(result.legacyWithdrawals[0].sourceUrl, homepage);
   assert.notEqual(result.legacyWithdrawals[0].id, firstId);
 });
+
+test('JSON-LD ignores ordinary script raw text and accepts only known Schema.org event types', () => {
+  const event = {
+    '@type':'Event', name:'Fixture Hacks', startDate:'2028-01-03', url:'/events/fixture-hacks',
+  };
+  const tag = value => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+  const markup = '<script>const raw = \'<script type="application/ld+json">' +
+    JSON.stringify({ ...event, url:'/events/ordinary-script' }) +
+    '</scr' + 'ipt>\';</script>' +
+    '<template>' + tag({ ...event, url:'/events/template' }) + '</template>' +
+    tag({ ...event, '@type':'https://unrelated.example.org/Event', url:'/events/unrelated' }) +
+    tag({ ...event, '@type':'NoveltyEvent', url:'/events/novelty' }) +
+    tag({ ...event, '@type':'https://schema.org/other/Event', url:'/events/pseudo-schema' }) +
+    tag({ '@context':'https://unrelated.example.org/', '@graph':[{ ...event, url:'/events/foreign-context' }] }) +
+    tag({ ...event, '@type':'https://schema.org/Hackathon' });
+  const parsed = parseCampusJsonLd(markup, { id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage }, range);
+  assert.deepEqual(parsed.leads.map(lead => lead.declaredUrl), ['https://www.fixture.edu/events/fixture-hacks']);
+});

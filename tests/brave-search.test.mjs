@@ -297,3 +297,55 @@ test('an independent site must identify the school before its matching event dat
   assert.deepEqual((await source.fetchLeads(now)).leads[0].details,
     resultDetails(external, { startsOn: null, endsOn: null }));
 });
+
+test('bare advice or editorial hacks do not qualify as search candidates', () => {
+  const results = pickBraveCampusHits(result(
+    hit('https://fixture.edu/study', '10 Study Hacks', { description:'Tips for students attending a hackathon.' }),
+    hit('https://fixture.edu/blog/campus', 'Campus Hacks'),
+    hit('https://fixture.edu/guide', 'How to Find Study Hacks'),
+    hit(page, 'Fixture Hacks 2027 | Student Computing Club'),
+  ), 'fixture.edu');
+  assert.deepEqual(results.map(hit => hit.sourceUrl), [page]);
+});
+
+test('a URL-shaped Schema.org @id must identify the hit to date or withdraw it', async () => {
+  const cases = [
+    { id:'https://events.fixture.edu/other-edition', status:'EventScheduled', dated:false },
+    { id:'https://events.fixture.edu/other-edition', status:'EventCancelled', dated:false },
+    { id:page + '#other-event', status:'EventScheduled', dated:false },
+    { id:page, status:'EventScheduled', dated:true },
+  ];
+  for (const item of cases) {
+    const source = makeBraveCampusSearchSource(campus, {
+      search: async () => result(hit(page)),
+      fetchPage: async () => `<script type="application/ld+json">${JSON.stringify({
+        '@type':'https://schema.org/Hackathon', '@id':item.id, name:'Fixture Hacks',
+        startDate:'2027-07-01', eventStatus:'https://schema.org/' + item.status,
+      })}</script>`,
+    });
+    const found = await source.fetchLeads(now);
+    assert.deepEqual(found.withdrawnIds, []);
+    assert.equal(found.leads[0].details.startsOn, item.dated ? '2027-07-01' : null);
+  }
+});
+
+test('independent pages reject inert school claims and accept explicit event affiliation', async () => {
+  const evidence = value => `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Event', '@id':external, name:'Fixture Hacks', startDate:'2027-07-08', ...value,
+  })}</script>`;
+  const irrelevant = '<script>const sponsor = "Fixture State College";</script>' +
+    '<!-- Fixture State College --><template>Fixture State College</template>' +
+    '<div hidden>Fixture State College</div><textarea>Fixture State College</textarea><footer>Fixture State College</footer>';
+  const cases = [
+    [irrelevant + evidence({}), null],
+    [evidence({ organizer:{ url:'https://www.fixture.edu/student-club/' } }), '2027-07-08'],
+    [evidence({ organizer:{ name:'Fixture State College' } }), '2027-07-08'],
+    [evidence({ organizer:{ url:'https://fixture.edu.unrelated.org/' } }), null],
+  ];
+  for (const [markup, date] of cases) {
+    const source = makeBraveCampusSearchSource(campus, {
+      search: async () => result(hit(external)), fetchPage: async () => markup,
+    });
+    assert.equal((await source.fetchLeads(now)).leads[0].details.startsOn, date);
+  }
+});

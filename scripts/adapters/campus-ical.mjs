@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { normalizeSource } from '../../src/source-url.mjs';
 import { publicUrl, states } from '../../src/model.mjs';
 import { fetchPublicCalendarText, fetchPublicEduText } from './fetch-text.mjs';
+import { readEventPageMarkup } from './event-page-markup.mjs';
 
 const sourceIdSchema = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const campusIdSchema = /^\d{4,10}$/;
@@ -428,9 +429,40 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     ...(legacyWithdrawals.size ? { legacyWithdrawals: [...legacyWithdrawals.values()] } : {}) };
 }
 
-function isSchemaEvent(value) {
+// Event types documented at https://schema.org/Event. EventSeries by itself
+// does not establish a date for a single edition.
+const schemaEventTypes = new Set([
+  'Event', 'BusinessEvent', 'ChildrensEvent', 'ComedyEvent', 'CourseInstance',
+  'DanceEvent', 'DeliveryEvent', 'EducationEvent', 'ExhibitionEvent', 'Festival',
+  'FoodEvent', 'Hackathon', 'LiteraryEvent', 'MusicEvent', 'PublicationEvent',
+  'SaleEvent', 'ScreeningEvent', 'SocialEvent', 'SportsEvent', 'TheaterEvent', 'VisualArtsEvent',
+]);
+
+const schemaNamespace = /^https?:\/\/schema\.org\/?$/;
+function eventVocabulary(context, inherited) {
+  if (context === undefined) return inherited;
+  if (Array.isArray(context)) return context.reduce((previous, entry) => (
+    Array.isArray(entry) ? { bare: false, prefixed: false } : eventVocabulary(entry, previous)
+  ), inherited);
+  if (typeof context === 'string') {
+    const schema = schemaNamespace.test(context);
+    return { bare: schema, prefixed: schema };
+  }
+  if (!context || typeof context !== 'object') return { bare: false, prefixed: false };
+  const bare = Object.hasOwn(context, '@vocab') ? schemaNamespace.test(context['@vocab'] ?? '') : inherited.bare;
+  const prefixed = Object.hasOwn(context, 'schema') ? schemaNamespace.test(context.schema ?? '') : inherited.prefixed;
+  return { bare: bare && !Object.keys(context).some(key => schemaEventTypes.has(key)), prefixed };
+}
+
+function isSchemaEvent(value, vocabulary) {
   const types = Array.isArray(value?.['@type']) ? value['@type'] : [value?.['@type']];
-  return types.some(type => typeof type === 'string' && /(?:^|[\/#:])(?:[A-Za-z]+)?Event$/i.test(type));
+  return types.some(type => {
+    if (typeof type !== 'string') return false;
+    const absolute = /^https?:\/\/schema\.org\/([A-Za-z]+)$/.exec(type);
+    if (absolute) return schemaEventTypes.has(absolute[1]);
+    if (type.startsWith('schema:')) return vocabulary.prefixed && schemaEventTypes.has(type.slice(7));
+    return vocabulary.bare && schemaEventTypes.has(type);
+  });
 }
 
 function schemaEventStatus(value) {
@@ -459,73 +491,42 @@ function declaredEventUrl(value, pageUrl) {
 }
 
 function* schemaObjects(root, limit = 1000) {
-  const pending = [root];
+  const pending = [[root, { bare: true, prefixed: true }]];
   const seen = new Set();
   while (pending.length && seen.size < limit) {
-    const value = pending.pop();
+    const [value, inherited] = pending.pop();
     if (Array.isArray(value)) {
       const room = limit - seen.size - pending.length;
-      if (room > 0) for (const item of value.slice(0, room)) pending.push(item);
+      if (room > 0) for (const item of value.slice(0, room)) pending.push([item, inherited]);
       continue;
     }
     if (!value || typeof value !== 'object') continue;
     seen.add(value);
-    yield value;
+    const vocabulary = eventVocabulary(value['@context'], inherited);
+    yield { value, vocabulary };
     for (const key of ['@graph', '@included', 'mainEntity', 'itemListElement', 'item', 'subEvent']) {
       const child = value[key];
-      if (child && typeof child === 'object' && pending.length < limit - seen.size) pending.push(child);
+      if (child && typeof child === 'object' && pending.length < limit - seen.size) pending.push([child, vocabulary]);
     }
   }
 }
 
-function* jsonLdScriptBodies(markup) {
-  // Ignore script-looking text inside inert subtrees such as textarea/title.
-  const inert = new Set(['textarea', 'title', 'style', 'xmp', 'iframe', 'noembed', 'noscript', 'template', 'plaintext']);
-  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-  const token = /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\/?[a-z][^>]*>|[^<]+/gi;
-  const inertStack = [];
-  let collecting = false;
-  let body = '';
-  let count = 0;
-  for (const match of markup.matchAll(token)) {
-    if (++count > 100_000) return;
-    const raw = match[0];
-    if (raw.startsWith('<!--') || raw.startsWith('<!')) continue;
-    if (raw[0] !== '<') {
-      if (collecting && inertStack.length === 0) body += raw;
-      continue;
-    }
-    const closing = /^<\//.test(raw);
-    const name = raw.match(/^<\/?\s*([a-z0-9:-]+)/i)?.[1]?.toLowerCase();
-    if (!name) continue;
-    if (collecting) {
-      if (closing && name === 'script') {
-        yield body;
-        collecting = false;
-        body = '';
-      } else {
-        body += raw;
-      }
-      continue;
-    }
-    if (closing) {
-      if (inertStack.at(-1) === name) inertStack.pop();
-      continue;
-    }
-    const selfClosing = /\/>$/.test(raw) || voidTags.has(name);
-    if (inert.has(name)) {
-      if (!selfClosing) inertStack.push(name);
-      continue;
-    }
-    if (name === 'script' && inertStack.length === 0 && !selfClosing &&
-        attributes(raw).get('type')?.toLowerCase() === 'application/ld+json') {
-      collecting = true;
-      body = '';
-    }
-  }
+function eventAffiliation(value) {
+  return [value.organizer, value.location].flatMap(field => Array.isArray(field) ? field.slice(0, 8) : [field])
+    .flatMap(field => typeof field === 'string' ? [field] : [field?.name, field?.url, field?.['@id']])
+    .filter(item => typeof item === 'string' && item.length <= 2048);
 }
 
-export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { today, through }) {
+function eventUrlEvidence(value, sourceUrl) {
+  if (value.url != null && value.url !== '') return declaredEventUrl(value.url, sourceUrl);
+  const id = value['@id'];
+  // Opaque identifiers are valid graph IDs, but only URL-shaped IDs identify
+  // a page or a specific fragment on the page.
+  return typeof id === 'string' && /^(?:https?:|\/{1,2}|\.\.?\/|[#?])|^[^:\s]+\//i.test(id.trim())
+    ? declaredEventUrl(id, sourceUrl) : null;
+}
+
+export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { today, through, scripts = readEventPageMarkup(markup).scripts }) {
   if (typeof markup !== 'string' || markup.length > 2_000_000) throw new Error('Invalid campus event page');
   const leads = new Map();
   const withdrawnIds = new Set();
@@ -538,12 +539,12 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
     ...(legacyWithdrawals.size ? { legacyWithdrawals: [...legacyWithdrawals.values()] } : {}),
   });
   let objectsRead = 0;
-  for (const script of jsonLdScriptBodies(markup)) {
+  for (const script of scripts) {
     let root;
     try { root = JSON.parse(script.trim()); } catch { continue; }
-    for (const value of schemaObjects(root)) {
+    for (const { value, vocabulary } of schemaObjects(root)) {
       if (++objectsRead > 1000) return updates();
-      if (!isSchemaEvent(value)) continue;
+      if (!isSchemaEvent(value, vocabulary)) continue;
       const title = typeof value.name === 'string' ? value.name.trim() : '';
       if (!title || title.length > 160 || !titleMatch.test(title) || supportTitle.test(title)) continue;
       const eventId = [value['@id'], value.url].find(item => typeof item === 'string' && item.trim());
@@ -566,7 +567,8 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         canceledEvents.push({
           title,
           eventUrl: pageEventUrl(typeof value.url === 'string' ? value.url : '', sourceUrl),
-          declaredUrl: declaredEventUrl(value.url, sourceUrl),
+          declaredUrl: eventUrlEvidence(value, sourceUrl),
+          affiliation: eventAffiliation(value),
         });
         markLegacy();
         continue;
@@ -583,7 +585,8 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         state,
         sourceUrl,
         notes: eventPageNote,
-        declaredUrl: declaredEventUrl(value.url, sourceUrl),
+        declaredUrl: eventUrlEvidence(value, sourceUrl),
+        affiliation: eventAffiliation(value),
         details: {
           startsOn,
           endsOn,

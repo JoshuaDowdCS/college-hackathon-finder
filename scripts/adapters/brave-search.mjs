@@ -3,11 +3,14 @@ import { z } from 'zod';
 import { normalizeSource } from '../../src/source-url.mjs';
 import { braveLiveKey } from '../brave-search-policy.mjs';
 import { parseCampusJsonLd } from './campus-ical.mjs';
+import { readEventPageMarkup } from './event-page-markup.mjs';
 import { fetchPublicHttpsText, fetchText, publicHttpsUrl } from './fetch-text.mjs';
 
 const endpoint = 'https://api.search.brave.com/res/v1/web/search';
 const resultLimit = 5;
-const hackathonTerms = /\b(?:hack[\s-]*(?:athons?|fests?|days?)|(?:data|build|make)[\s-]*athons?|data[\s-]*thons?|code[\s-]*fests?|[\w-]+hacks|hacks)\b/i;
+const hackathonTerms = /\b(?:hack[\s-]*(?:athons?|fests?|days?)|(?:data|build|make)[\s-]*athons?|data[\s-]*thons?|code[\s-]*fests?)\b/i;
+const brandedHacks = /^(?:[\p{L}\p{N}&'’.-]+\s+){0,5}[\p{L}\p{N}-]*hacks?(?:\s+20\d{2})?$/iu;
+const adviceWords = /\b(?:tips?|guides?|tricks?|how to|ways to|top\s+\d+|life|study|productivity|budget|dorm|travel|campus life|student life)\b/i;
 const aggregatorHosts = [
   'allevents.in', 'apnews.com', 'bbc.co.uk', 'bbc.com', 'cnn.com', 'devfolio.co', 'eventbrite.com',
   'facebook.com', 'github.com', 'hackathon.com', 'hackerearth.com', 'hacklist.org', 'instagram.com',
@@ -84,10 +87,14 @@ export function pickBraveCampusHits(payload, campusHost) {
     const sameCampus = campusBase.endsWith('.edu') && isUnder(url.hostname, campusBase);
     if (!sameCampus && isAggregator(url)) continue;
     const title = cleanText(hit.data.title).slice(0, 160).trim();
-    if (!title || !hackathonTerms.test(`${title} ${cleanText(hit.data.description ?? '')}`)) continue;
-    const sourceUrl = normalizeSource(url);
     const description = cleanText(hit.data.description ?? '').slice(0, 600).trim();
-    if (!hits.has(sourceUrl)) hits.set(sourceUrl, { title, description, sourceUrl, sameCampus });
+    const name = title.split(/\s+[|–—-]\s+|[|]/, 1)[0];
+    const articlePath = /(?:^|\/)(?:news|articles?|blog)(?:\/|$)/i.test(url.pathname);
+    if (!title || (!hackathonTerms.test(title) && adviceWords.test(title)) ||
+        (!hackathonTerms.test(`${title} ${description}`) &&
+          (articlePath || !brandedHacks.test(name) || /^hacks?$/i.test(name)))) continue;
+    const sourceUrl = normalizeSource(url);
+    if (!hits.has(sourceUrl)) hits.set(sourceUrl, { title, description, sourceUrl, sameCampus, resultFragment: url.hash });
   }
   return [...hits.values()].sort((a, b) => Number(b.sameCampus) - Number(a.sameCampus)).slice(0, resultLimit);
 }
@@ -112,25 +119,35 @@ function matchesHitIdentity(hit, title, declaredUrl) {
   // be that page, including organizer sites that are not on the campus .edu.
   if (declaredUrl == null) return true;
   if (declaredUrl === false) return false;
-  try { return normalizeSource(declaredUrl) === normalizeSource(hit.sourceUrl); }
+  try {
+    const declared = new URL(declaredUrl);
+    return normalizeSource(declared) === normalizeSource(hit.sourceUrl) &&
+      (!declared.hash || declared.hash === hit.resultFragment);
+  }
   catch { return false; }
 }
 
 function eventEvidence(html, source, hit, now) {
-  if (!hit.sameCampus && !(` ${titleKey(cleanText(html))} `).includes(` ${titleKey(source.campusName)} `)) {
-    return { kind: 'undated' };
-  }
+  const { scripts, visibleText } = readEventPageMarkup(html);
+  const campusName = titleKey(source.campusName);
+  const campusHost = new URL(source.origin).hostname.split('.').slice(-2).join('.');
+  const schoolInText = text => (` ${titleKey(text)} `).includes(` ${campusName} `);
+  const campusVisible = hit.sameCampus || schoolInText(visibleText);
+  const matchesCampus = event => campusVisible || event.affiliation.some(value => {
+    const schoolLink = publicHttpsUrl(value);
+    return schoolLink ? isUnder(schoolLink.hostname, campusHost) : schoolInText(value);
+  });
   const today = new Intl.DateTimeFormat('en-CA', {
     timeZone: source.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(now);
   const through = new Date(Date.parse(`${today}T00:00:00Z`) + 365 * 86_400_000).toISOString().slice(0, 10);
   const { leads, canceledEvents = [] } = parseCampusJsonLd(html, {
     ...source, sourceUrl: hit.sourceUrl,
-  }, { today, through });
+  }, { today, through, scripts });
   const matches = leads.filter(lead =>
-    matchesHitIdentity(hit, lead.title, lead.declaredUrl));
+    matchesCampus(lead) && matchesHitIdentity(hit, lead.title, lead.declaredUrl));
   if (matches.length === 1) return { kind: 'dated', lead: matches[0] };
-  const canceled = canceledEvents.filter(event => matchesHitIdentity(hit, event.title, event.declaredUrl));
+  const canceled = canceledEvents.filter(event => matchesCampus(event) && matchesHitIdentity(hit, event.title, event.declaredUrl));
   if (canceled.length === 1) return { kind: 'canceled' };
   return { kind: 'undated' };
 }
