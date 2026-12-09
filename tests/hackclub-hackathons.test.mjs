@@ -178,20 +178,27 @@ test('Hack Club rejects cross-host, HTTP-target, and second-hop HTTPS redirects'
   }
 });
 
-test('Hack Club HTTP organizer validation has an explicit visible cap and fails for retry on overflow', async () => {
-  const events = Array.from({ length: hackClubHttpOrganizerCheckLimit + 1 }, (_, index) => ({
+test('Hack Club rotates bounded HTTP validation across refresh dates and keeps direct HTTPS leads', async () => {
+  const httpCount = hackClubHttpOrganizerCheckLimit + 4;
+  const events = [{ ...event, id: 'directhttps' }, ...Array.from({ length: httpCount }, (_, index) => ({
     ...event,
-    id: `recfixture${index}`,
+    id: `httpcandidate${index}`,
     website: `http://organizer${index}.org/apply`,
-  }));
-  let probes = 0;
+  }))];
+  const probes = [];
   const source = makeHackClubHackathonsSource({
     fetchSource: async () => JSON.stringify(events),
-    probeOrganizer: async () => { probes += 1; return { statusCode: 200 }; },
+    probeOrganizer: async url => { probes.push(url); return { statusCode: 200 }; },
   });
-  await assert.rejects(
-    source.fetchLeads(new Date('2027-01-01T12:00:00Z')),
-    new RegExp(`${hackClubHttpOrganizerCheckLimit}-URL validation cap`),
-  );
-  assert.equal(probes, 0);
+  const validated = new Set();
+  for (let day = 0; day < httpCount; day += 1) {
+    const previousProbeCount = probes.length;
+    const now = new Date(Date.UTC(2027, 0, 1 + day, 12));
+    const leads = await source.fetchLeads(now);
+    assert.equal(leads.some(lead => lead.id === `${hackClubSourceId}-directhttps`), true);
+    assert.ok(probes.length - previousProbeCount <= hackClubHttpOrganizerCheckLimit);
+    assert.ok(leads.length <= hackClubHttpOrganizerCheckLimit + 1);
+    for (const url of probes.slice(previousProbeCount)) validated.add(url);
+  }
+  assert.equal(validated.size, httpCount);
 });

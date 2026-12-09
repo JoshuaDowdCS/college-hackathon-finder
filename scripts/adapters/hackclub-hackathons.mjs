@@ -136,12 +136,12 @@ export function makeHackClubHackathonsSource({ fetchSource = fetchText, probeOrg
         .filter(website => typeof website === 'string' && website.trim().toLowerCase().startsWith('http:')))]
         .map(website => [website, upgradeHttpOrganizer(website)])
         .filter(([, upgraded]) => upgraded);
-      if (httpUrls.length > hackClubHttpOrganizerCheckLimit) {
-        throw new Error(`Hack Club feed has ${httpUrls.length} HTTP organizer URLs, exceeding the ${hackClubHttpOrganizerCheckLimit}-URL validation cap; retry after reducing the candidate set`);
-      }
+      const start = httpUrls.length ? Math.floor(now.getTime() / 86_400_000) % httpUrls.length : 0;
+      const checkCount = Math.min(httpUrls.length, hackClubHttpOrganizerCheckLimit);
+      const scheduledHttpUrls = Array.from({ length: checkCount }, (_, offset) => httpUrls[(start + offset) % httpUrls.length]);
       const organizerUrls = new Map();
-      for (let offset = 0; offset < httpUrls.length; offset += httpOrganizerConcurrency) {
-        await Promise.all(httpUrls.slice(offset, offset + httpOrganizerConcurrency).map(async ([original, upgraded]) => {
+      for (let offset = 0; offset < scheduledHttpUrls.length; offset += httpOrganizerConcurrency) {
+        await Promise.all(scheduledHttpUrls.slice(offset, offset + httpOrganizerConcurrency).map(async ([original]) => {
           const resolved = await resolveHttpOrganizer(original, probeOrganizer);
           if (resolved) organizerUrls.set(original, resolved);
         }));
