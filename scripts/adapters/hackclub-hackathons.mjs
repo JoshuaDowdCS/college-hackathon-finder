@@ -1,12 +1,16 @@
 import { z } from 'zod';
 import { publicUrl, states } from '../../src/model.mjs';
-import { fetchText } from './fetch-text.mjs';
+import { fetchPublicHttpsResponse, fetchText } from './fetch-text.mjs';
 
 export const hackClubSourceId = 'hackclub-hackathons';
 export const hackClubSourceUrl = 'https://hackathons.hackclub.com/';
 export const hackClubApiUrl = 'https://hackathons.hackclub.com/api/events/all/';
 
 const maxEvents = 10_000;
+export const hackClubHttpOrganizerCheckLimit = 8;
+const httpOrganizerConcurrency = 4;
+const organizerProbeTimeoutMs = 3000;
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const timestamp = z.iso.datetime({ offset: true });
 const feedSchema = z.array(z.unknown()).max(maxEvents);
 const eventSchema = z.object({
@@ -36,10 +40,10 @@ function coverageWindow(today) {
   return { from: shiftYear(-1), through: shiftYear(1) };
 }
 
-export function parseHackClubHackathons(markup, today) {
+function eligibleEvents(markup, today) {
   const window = coverageWindow(today);
   const events = feedSchema.parse(JSON.parse(markup));
-  const leads = new Map();
+  const eligible = [];
   let recognized = events.length === 0;
   for (const raw of events) {
     const parsed = eventSchema.safeParse(raw);
@@ -49,14 +53,23 @@ export function parseHackClubHackathons(markup, today) {
     if (event.hack_club_event === true || event.countryCode !== 'US' ||
         (!states.includes(event.state) && !states.includes(event.state.toUpperCase())) ||
         !(event.virtual === false || event.hybrid === true)) continue;
-    const organizer = publicUrl.safeParse(event.website);
-    if (!organizer.success) continue;
-
     const startsOn = new Date(event.start).toISOString().slice(0, 10);
     if (startsOn < window.from || startsOn > window.through) continue;
     const endsOn = event.end ? new Date(event.end).toISOString().slice(0, 10) : null;
     if (endsOn && endsOn < startsOn) continue;
+    eligible.push({ event, startsOn, endsOn });
+  }
+  if (!recognized) throw new Error('Unrecognized Hack Club Hackathons feed format');
+  return eligible;
+}
 
+function leadsFromEvents(eligible, organizerUrls = new Map()) {
+  const leads = new Map();
+  for (const { event, startsOn, endsOn } of eligible) {
+    const directUrl = publicUrl.safeParse(event.website);
+    const organizerUrl = directUrl.success ? directUrl.data : organizerUrls.get(event.website);
+    const organizer = publicUrl.safeParse(organizerUrl);
+    if (!organizer.success) continue;
     const id = `${hackClubSourceId}-${event.id.toLowerCase()}`;
     leads.set(id, {
       id,
@@ -72,11 +85,43 @@ export function parseHackClubHackathons(markup, today) {
       },
     });
   }
-  if (!recognized) throw new Error('Unrecognized Hack Club Hackathons feed format');
   return [...leads.values()];
 }
 
-export function makeHackClubHackathonsSource({ fetchSource = fetchText } = {}) {
+export function parseHackClubHackathons(markup, today) {
+  return leadsFromEvents(eligibleEvents(markup, today));
+}
+
+function upgradeHttpOrganizer(input) {
+  if (typeof input !== 'string') return null;
+  let url;
+  try { url = new URL(input); } catch { return null; }
+  if (url.protocol !== 'http:' || url.port || url.username || url.password) return null;
+  url.protocol = 'https:';
+  return publicUrl.safeParse(url.href).data ?? null;
+}
+
+async function resolveHttpOrganizer(input, probeOrganizer) {
+  const upgraded = upgradeHttpOrganizer(input);
+  if (!upgraded) return null;
+  let response;
+  try { response = await probeOrganizer(upgraded, { timeoutMs: organizerProbeTimeoutMs }); }
+  catch { return null; }
+  if (response.statusCode >= 200 && response.statusCode < 300) return upgraded;
+  if (!redirectStatuses.has(response.statusCode) || typeof response.location !== 'string' || !response.location.trim()) return null;
+
+  let target;
+  try { target = new URL(response.location.trim(), upgraded); } catch { return null; }
+  if (target.protocol !== 'https:' || target.hostname.toLowerCase() !== new URL(upgraded).hostname.toLowerCase() ||
+      target.port || target.username || target.password) return null;
+  const safeTarget = publicUrl.safeParse(target.href);
+  if (!safeTarget.success) return null;
+  try { response = await probeOrganizer(safeTarget.data, { timeoutMs: organizerProbeTimeoutMs }); }
+  catch { return null; }
+  return response.statusCode >= 200 && response.statusCode < 300 ? safeTarget.data : null;
+}
+
+export function makeHackClubHackathonsSource({ fetchSource = fetchText, probeOrganizer = fetchPublicHttpsResponse } = {}) {
   return {
     id: hackClubSourceId,
     url: hackClubSourceUrl,
@@ -85,7 +130,23 @@ export function makeHackClubHackathonsSource({ fetchSource = fetchText } = {}) {
       const today = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
       }).format(now);
-      return parseHackClubHackathons(await fetchSource(hackClubApiUrl), today);
+      const markup = await fetchSource(hackClubApiUrl);
+      const eligible = eligibleEvents(markup, today);
+      const httpUrls = [...new Set(eligible.map(({ event }) => event.website)
+        .filter(website => typeof website === 'string' && website.trim().toLowerCase().startsWith('http:')))]
+        .map(website => [website, upgradeHttpOrganizer(website)])
+        .filter(([, upgraded]) => upgraded);
+      if (httpUrls.length > hackClubHttpOrganizerCheckLimit) {
+        throw new Error(`Hack Club feed has ${httpUrls.length} HTTP organizer URLs, exceeding the ${hackClubHttpOrganizerCheckLimit}-URL validation cap; retry after reducing the candidate set`);
+      }
+      const organizerUrls = new Map();
+      for (let offset = 0; offset < httpUrls.length; offset += httpOrganizerConcurrency) {
+        await Promise.all(httpUrls.slice(offset, offset + httpOrganizerConcurrency).map(async ([original, upgraded]) => {
+          const resolved = await resolveHttpOrganizer(original, probeOrganizer);
+          if (resolved) organizerUrls.set(original, resolved);
+        }));
+      }
+      return leadsFromEvents(eligible, organizerUrls);
     },
   };
 }

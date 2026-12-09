@@ -4,6 +4,7 @@ import {
   hackClubApiUrl,
   hackClubSourceId,
   hackClubSourceUrl,
+  hackClubHttpOrganizerCheckLimit,
   makeHackClubHackathonsSource,
   parseHackClubHackathons,
 } from '../scripts/adapters/hackclub-hackathons.mjs';
@@ -113,6 +114,84 @@ test('Hack Club source reads only the injected canonical feed and returns parsed
       assert.equal(url, hackClubApiUrl);
       return JSON.stringify([event]);
     },
+    probeOrganizer: async () => assert.fail('Direct HTTPS organizer URL should not be probed'),
   });
   assert.deepEqual((await source.fetchLeads(new Date('2027-01-01T12:00:00Z'))).map(lead => lead.title), [event.name]);
+});
+
+test('Hack Club upgrades an HTTP organizer URL only when the identical HTTPS URL answers', async () => {
+  const probes = [];
+  const source = makeHackClubHackathonsSource({
+    fetchSource: async () => JSON.stringify([{ ...event, website: 'http://fixture-hackathon.org/apply?team=1' }]),
+    probeOrganizer: async (url, options) => {
+      probes.push({ url, timeoutMs: options.timeoutMs });
+      return { statusCode: 200 };
+    },
+  });
+  const [lead] = await source.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+  assert.equal(lead.details.organizerCandidate, 'https://fixture-hackathon.org/apply?team=1');
+  assert.deepEqual(probes, [{ url: 'https://fixture-hackathon.org/apply?team=1', timeoutMs: 3000 }]);
+});
+
+test('Hack Club rejects failed HTTPS probes and accepts one verified same-host HTTPS redirect', async () => {
+  const failed = makeHackClubHackathonsSource({
+    fetchSource: async () => JSON.stringify([{ ...event, website: 'http://fixture-hackathon.org/apply' }]),
+    probeOrganizer: async () => ({ statusCode: 503 }),
+  });
+  assert.deepEqual(await failed.fetchLeads(new Date('2027-01-01T12:00:00Z')), []);
+
+  const probes = [];
+  const redirected = makeHackClubHackathonsSource({
+    fetchSource: async () => JSON.stringify([{ ...event, website: 'http://fixture-hackathon.org/apply' }]),
+    probeOrganizer: async url => {
+      probes.push(url);
+      return probes.length === 1
+        ? { statusCode: 302, location: '/events/fixture' }
+        : { statusCode: 204 };
+    },
+  });
+  const [lead] = await redirected.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+  assert.equal(lead.details.organizerCandidate, 'https://fixture-hackathon.org/events/fixture');
+  assert.deepEqual(probes, [
+    'https://fixture-hackathon.org/apply',
+    'https://fixture-hackathon.org/events/fixture',
+  ]);
+});
+
+test('Hack Club rejects cross-host, HTTP-target, and second-hop HTTPS redirects', async () => {
+  for (const firstLocation of [
+    'https://other-hackathon.org/apply',
+    'http://fixture-hackathon.org/events/fixture',
+    '/events/fixture',
+  ]) {
+    const probes = [];
+    const source = makeHackClubHackathonsSource({
+      fetchSource: async () => JSON.stringify([{ ...event, website: 'http://fixture-hackathon.org/apply' }]),
+      probeOrganizer: async url => {
+        probes.push(url);
+        if (probes.length === 1) return { statusCode: 301, location: firstLocation };
+        return { statusCode: 302, location: '/another-hop' };
+      },
+    });
+    assert.deepEqual(await source.fetchLeads(new Date('2027-01-01T12:00:00Z')), []);
+    assert.equal(probes.length, firstLocation.startsWith('https://other-') || firstLocation.startsWith('http://') ? 1 : 2);
+  }
+});
+
+test('Hack Club HTTP organizer validation has an explicit visible cap and fails for retry on overflow', async () => {
+  const events = Array.from({ length: hackClubHttpOrganizerCheckLimit + 1 }, (_, index) => ({
+    ...event,
+    id: `recfixture${index}`,
+    website: `http://organizer${index}.org/apply`,
+  }));
+  let probes = 0;
+  const source = makeHackClubHackathonsSource({
+    fetchSource: async () => JSON.stringify(events),
+    probeOrganizer: async () => { probes += 1; return { statusCode: 200 }; },
+  });
+  await assert.rejects(
+    source.fetchLeads(new Date('2027-01-01T12:00:00Z')),
+    new RegExp(`${hackClubHttpOrganizerCheckLimit}-URL validation cap`),
+  );
+  assert.equal(probes, 0);
 });
