@@ -246,37 +246,72 @@ export function parseCollegiateListings(markup, today) {
   return { leads, missingStart, window };
 }
 
-function schemaContext(value, inherited = false) {
-  if (value === undefined) return inherited;
-  if (typeof value === 'string') return schemaNamespace.test(value);
-  if (Array.isArray(value)) return value.some(entry => schemaContext(entry, inherited));
-  if (!value || typeof value !== 'object') return false;
-  if (Object.hasOwn(value, '@vocab')) return schemaNamespace.test(value['@vocab'] ?? '');
-  if (Object.hasOwn(value, 'schema')) {
-    const prefix = value.schema;
-    const iri = typeof prefix === 'string' ? prefix : prefix?.['@id'];
-    return schemaNamespace.test(iri ?? '');
+function emptySchemaContext() {
+  return { vocabulary: false, schemaPrefix: false, eventType: null, unknown: false };
+}
+
+function contextIri(value, context) {
+  const iri = typeof value === 'string' ? value : value?.['@id'];
+  if (typeof iri !== 'string') return null;
+  if (/^https?:\/\//i.test(iri)) return iri;
+  if (iri.startsWith('schema:')) return context.schemaPrefix ? `https://schema.org/${iri.slice(7)}` : null;
+  if (!iri.includes(':') && context.vocabulary) return `https://schema.org/${iri}`;
+  return null;
+}
+
+function schemaContext(value, inherited = emptySchemaContext()) {
+  const context = { ...inherited };
+  if (value === undefined) return context;
+  if (typeof value === 'string') {
+    if (schemaNamespace.test(value)) {
+      context.vocabulary = true;
+      context.schemaPrefix = true;
+    } else {
+      context.vocabulary = false;
+      context.schemaPrefix = false;
+      context.unknown = true;
+    }
+    return context;
   }
-  return inherited;
+  if (Array.isArray(value)) return value.reduce((active, entry) => schemaContext(entry, active), context);
+  if (!value || typeof value !== 'object') {
+    context.unknown = true;
+    return context;
+  }
+  if (Object.hasOwn(value, '@vocab')) context.vocabulary = schemaNamespace(value['@vocab'] ?? '');
+  if (Object.hasOwn(value, 'schema')) context.schemaPrefix = schemaNamespace(contextIri(value.schema, context) ?? '');
+  if (Object.hasOwn(value, 'Event')) context.eventType = contextIri(value.Event, context);
+  return context;
 }
 
 function canonicalStartDateMapping(context) {
+  if (typeof context === 'string') return schemaNamespace.test(context);
   if (Array.isArray(context)) return context.every(canonicalStartDateMapping);
-  if (!context || typeof context !== 'object' || !Object.hasOwn(context, 'startDate')) return true;
+  if (!context || typeof context !== 'object') return true;
+  if (Object.hasOwn(context, '@vocab') && !schemaNamespace.test(context['@vocab'] ?? '')) return false;
+  if (!Object.hasOwn(context, 'startDate')) return true;
   const definition = context.startDate;
   const iri = typeof definition === 'string' ? definition : definition?.['@id'];
-  return iri === undefined || iri === 'https://schema.org/startDate' || iri === 'http://schema.org/startDate' || iri === 'schema:startDate';
+  const schemaPrefix = schemaNamespace.test(context.schema ?? '') ||
+    schemaNamespace.test(context.schema?.['@id'] ?? '');
+  return iri === undefined || iri === 'https://schema.org/startDate' || iri === 'http://schema.org/startDate' ||
+    (iri === 'schema:startDate' && schemaPrefix);
 }
 
-function isSchemaEventType(value, schema) {
+function isSchemaEventType(value, context) {
   const types = Array.isArray(value) ? value : [value];
   return types.some(type => {
     if (typeof type !== 'string') return false;
     const full = /^https?:\/\/schema\.org\/([A-Za-z]+)$/.exec(type);
     if (full) return schemaEventTypes.has(full[1]);
-    const prefixed = /^schema:([A-Za-z]+)$/.exec(type);
-    if (prefixed) return schema && schemaEventTypes.has(prefixed[1]);
-    return schema && schemaEventTypes.has(type);
+    if (type.startsWith('schema:')) {
+      const prefixed = /^schema:([A-Za-z]+)$/.exec(type);
+      return Boolean(prefixed && context.schemaPrefix && schemaEventTypes.has(prefixed[1]));
+    }
+    if (!schemaEventTypes.has(type) || context.unknown) return false;
+    const expanded = context.eventType ?? (context.vocabulary ? `https://schema.org/${type}` : null);
+    const schemaType = expanded && /^https?:\/\/schema\.org\/([A-Za-z]+)$/.exec(expanded);
+    return Boolean(schemaType && schemaEventTypes.has(schemaType[1]));
   });
 }
 
@@ -285,7 +320,7 @@ function schemaStarts(scripts) {
   let hasStart = false;
   let invalidStart = false;
   let visited = 0;
-  const walk = (value, inheritedSchema, depth = 0) => {
+  const walk = (value, inheritedSchema = emptySchemaContext(), depth = 0) => {
     if (depth > maxTraversalDepth || value === null || typeof value !== 'object') return;
     if (++visited > 2000) throw new Error('Organizer JSON-LD traversal limit exceeded');
     if (Array.isArray(value)) {
@@ -295,7 +330,7 @@ function schemaStarts(scripts) {
     const context = value['@context'];
     const schema = schemaContext(context, inheritedSchema);
     const isEvent = isSchemaEventType(value['@type'], schema);
-    if (isEvent && Object.hasOwn(value, 'startDate') && canonicalStartDateMapping(context)) {
+    if (isEvent && Object.hasOwn(value, 'startDate') && canonicalStartDateMapping(context) && !schema.unknown) {
       hasStart = true;
       const values = Array.isArray(value.startDate) ? value.startDate : [value.startDate];
       if (!values.length) invalidStart = true;

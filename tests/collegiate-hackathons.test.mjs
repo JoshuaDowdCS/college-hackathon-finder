@@ -136,6 +136,23 @@ test('Schema.org start takes precedence over HTML time and ambiguous starts are 
   assert.equal(pageStartDate(repeatedDate, window), null);
 });
 
+test('Schema.org aliases overridden by custom or unknown contexts cannot qualify dates', () => {
+  const customType = `<script type="application/ld+json">${JSON.stringify({
+    '@context': ['https://schema.org', { Event: 'https://attacker.example/NotAnEvent' }],
+    '@type': 'Event', startDate: '2027-06-03',
+  })}</script>`;
+  assert.equal(pageStartDate(customType, window), null);
+  const customVocab = `<script type="application/ld+json">${JSON.stringify({
+    '@context': ['https://schema.org', 'https://attacker.example/context'],
+    '@type': 'Event', startDate: '2027-06-03',
+  })}</script>`;
+  assert.equal(pageStartDate(customVocab, window), null);
+  const explicitSchemaType = `<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org', '@type': 'https://schema.org/Event', startDate: '2027-06-03',
+  })}</script>`;
+  assert.equal(pageStartDate(explicitSchemaType, window), '2027-06-03');
+});
+
 test('one HTML time element is used only when Schema.org has no start', () => {
   assert.equal(pageStartDate('<html><body><time datetime="2027-07-04"></time></body></html>', window), '2027-07-04');
   assert.equal(pageStartDate(`<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'Event', name: 'Undated' })}</script><time datetime="2027-07-04"></time>`, window), '2027-07-04');
