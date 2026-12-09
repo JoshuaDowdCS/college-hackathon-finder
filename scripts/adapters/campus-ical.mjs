@@ -439,30 +439,46 @@ const schemaEventTypes = new Set([
 ]);
 
 const schemaNamespace = /^https?:\/\/schema\.org\/?$/;
+const consumedEventFields = ['name', 'startDate', 'endDate', 'eventStatus', 'url', 'organizer', 'location'];
+const defaultVocabulary = { bare: true, prefixed: true, fields: new Map() };
 function eventVocabulary(context, inherited) {
   if (context === undefined) return inherited;
   if (Array.isArray(context)) return context.reduce((previous, entry) => (
-    Array.isArray(entry) ? { bare: false, prefixed: false } : eventVocabulary(entry, previous)
+    Array.isArray(entry) ? { ...previous, bare: false, prefixed: false } : eventVocabulary(entry, previous)
   ), inherited);
   if (typeof context === 'string') {
     const schema = schemaNamespace.test(context);
-    return { bare: schema, prefixed: schema };
+    return { ...inherited, bare: schema, prefixed: schema };
   }
-  if (!context || typeof context !== 'object') return { bare: false, prefixed: false };
+  if (!context || typeof context !== 'object') return { ...inherited, bare: false, prefixed: false };
   const bare = Object.hasOwn(context, '@vocab') ? schemaNamespace.test(context['@vocab'] ?? '') : inherited.bare;
   const prefixed = Object.hasOwn(context, 'schema') ? schemaNamespace.test(context.schema ?? '') : inherited.prefixed;
-  return { bare: bare && !Object.keys(context).some(key => schemaEventTypes.has(key)), prefixed };
+  const fields = new Map(inherited.fields);
+  for (const name of consumedEventFields) {
+    if (Object.hasOwn(context, name)) fields.set(name, context[name]);
+  }
+  return { bare: bare && !Object.keys(context).some(key => schemaEventTypes.has(key)), prefixed, fields };
 }
 
-function isSchemaEvent(value, vocabulary) {
+function usesSchemaField(field, vocabulary) {
+  if (!vocabulary.fields.has(field)) return vocabulary.bare;
+  const definition = vocabulary.fields.get(field);
+  const term = typeof definition === 'object' ? definition?.['@id'] : definition;
+  return term === `https://schema.org/${field}` || term === `http://schema.org/${field}` ||
+    vocabulary.prefixed && term === `schema:${field}` || vocabulary.bare && term === field;
+}
+
+function schemaTypesOfEvent(value, vocabulary) {
   const types = Array.isArray(value?.['@type']) ? value['@type'] : [value?.['@type']];
-  return types.some(type => {
-    if (typeof type !== 'string') return false;
+  const accepted = new Set();
+  for (const type of types) {
+    if (typeof type !== 'string') continue;
     const absolute = /^https?:\/\/schema\.org\/([A-Za-z]+)$/.exec(type);
-    if (absolute) return schemaEventTypes.has(absolute[1]);
-    if (type.startsWith('schema:')) return vocabulary.prefixed && schemaEventTypes.has(type.slice(7));
-    return vocabulary.bare && schemaEventTypes.has(type);
-  });
+    const name = absolute ? absolute[1] : type.startsWith('schema:')
+      ? (vocabulary.prefixed ? type.slice(7) : '') : (vocabulary.bare ? type : '');
+    if (schemaEventTypes.has(name)) accepted.add(name);
+  }
+  return accepted;
 }
 
 function schemaEventStatus(value) {
@@ -491,7 +507,7 @@ function declaredEventUrl(value, pageUrl) {
 }
 
 function* schemaObjects(root, limit = 1000) {
-  const pending = [[root, { bare: true, prefixed: true }]];
+  const pending = [[root, defaultVocabulary]];
   const seen = new Set();
   while (pending.length && seen.size < limit) {
     const [value, inherited] = pending.pop();
@@ -511,9 +527,14 @@ function* schemaObjects(root, limit = 1000) {
   }
 }
 
-function eventAffiliation(value) {
+function eventAffiliation(value, vocabulary) {
   return [value.organizer, value.location].flatMap(field => Array.isArray(field) ? field.slice(0, 8) : [field])
-    .flatMap(field => typeof field === 'string' ? [field] : [field?.name, field?.url, field?.['@id']])
+    .flatMap(field => {
+      if (typeof field === 'string') return [field];
+      const local = eventVocabulary(field?.['@context'], vocabulary);
+      return [usesSchemaField('name', local) ? field?.name : null,
+        usesSchemaField('url', local) ? field?.url : null, field?.['@id']];
+    })
     .filter(item => typeof item === 'string' && item.length <= 2048);
 }
 
@@ -544,9 +565,12 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
     try { root = JSON.parse(script.trim()); } catch { continue; }
     for (const { value, vocabulary } of schemaObjects(root)) {
       if (++objectsRead > 1000) return updates();
-      if (!isSchemaEvent(value, vocabulary)) continue;
+      const eventTypes = schemaTypesOfEvent(value, vocabulary);
+      if (!eventTypes.size || consumedEventFields.some(field =>
+        Object.hasOwn(value, field) && !usesSchemaField(field, vocabulary))) continue;
       const title = typeof value.name === 'string' ? value.name.trim() : '';
-      if (!title || title.length > 160 || !titleMatch.test(title) || supportTitle.test(title)) continue;
+      if (!title || title.length > 160 || supportTitle.test(title) ||
+          (!eventTypes.has('Hackathon') && !titleMatch.test(title))) continue;
       const eventId = [value['@id'], value.url].find(item => typeof item === 'string' && item.trim());
       let identity = JSON.stringify(['jsonld', sourceUrl, title, value.startDate ?? '']);
       if (eventId) {
@@ -568,7 +592,7 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
           title,
           eventUrl: pageEventUrl(typeof value.url === 'string' ? value.url : '', sourceUrl),
           declaredUrl: eventUrlEvidence(value, sourceUrl),
-          affiliation: eventAffiliation(value),
+          affiliation: eventAffiliation(value, vocabulary),
         });
         markLegacy();
         continue;
@@ -577,7 +601,9 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       const endsOn = schemaDate(value.endDate, timeZone);
       if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
       const eventUrl = pageEventUrl(typeof value.url === 'string' ? value.url : '', sourceUrl);
-      const locationValue = typeof value.location === 'string' ? value.location : value.location?.name;
+      const locationVocabulary = eventVocabulary(value.location?.['@context'], vocabulary);
+      const locationValue = typeof value.location === 'string' ? value.location :
+        usesSchemaField('name', locationVocabulary) ? value.location?.name : null;
       markLegacy();
       leads.set(leadId, {
         id: leadId,
@@ -586,7 +612,7 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         sourceUrl,
         notes: eventPageNote,
         declaredUrl: eventUrlEvidence(value, sourceUrl),
-        affiliation: eventAffiliation(value),
+        affiliation: eventAffiliation(value, vocabulary),
         details: {
           startsOn,
           endsOn,

@@ -34,7 +34,7 @@ async function fetchSource(source, attemptedAt) {
     const withdrawn = new Set(withdrawnIds);
     const active = leads.filter(lead => !withdrawn.has(lead.id)).map(lead => ({
       ...lead,
-      sourceUrl: normalizeSource(lead.sourceUrl ?? source.url),
+      sourceUrl: normalizeSource(lead.sourceUrl ?? source.url, { preserveFragment: source.preserveResultFragments }),
     }));
     return { source, attemptedAt, leads: active, withdrawnIds: [...withdrawn],
       legacyWithdrawals: legacyWithdrawals.map(item => ({ ...item, sourceUrl: normalizeSource(item.sourceUrl) })), error: null };

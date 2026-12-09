@@ -1132,3 +1132,41 @@ test('JSON-LD ignores ordinary script raw text and accepts only known Schema.org
   const parsed = parseCampusJsonLd(markup, { id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage }, range);
   assert.deepEqual(parsed.leads.map(lead => lead.declaredUrl), ['https://www.fixture.edu/events/fixture-hacks']);
 });
+
+test('JSON-LD event properties cannot be remapped to publication or article fields', () => {
+  const event = {
+    '@type':'Event', name:'Fixture Hacks', startDate:'2028-01-03', url:'/events/fixture-hacks',
+  };
+  const tag = value => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+  const bad = {
+    '@context':['https://schema.org',{startDate:{'@id':'https://schema.org/datePublished'}}],
+    '@graph':[{...event},{...event,'@context':'https://schema.org'}],
+  };
+  const misplacedStatus = {
+    '@context':['https://schema.org',{eventStatus:'schema:articleSection'}],
+    ...event,eventStatus:'https://schema.org/EventCancelled',
+  };
+  const valid = {
+    '@context':['https://schema.org',{startDate:{'@id':'schema:startDate','@type':'schema:Date'}}],
+    ...event,url:'/events/confirmed-date',
+  };
+  const result = parseCampusJsonLd(tag(bad) + tag(misplacedStatus) + tag(valid), {
+    id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage,
+  },range);
+  assert.deepEqual(result.leads.map(lead => [lead.declaredUrl,lead.details.startsOn]), [
+    ['https://www.fixture.edu/events/confirmed-date','2028-01-03'],
+  ]);
+  assert.deepEqual(result.withdrawnIds,[]);
+});
+
+test('exact Hackathon type accepts a branded name and still excludes workshops', () => {
+  const event = {
+    '@type':'https://schema.org/Hackathon', name:'CodeForge', startDate:'2028-01-03', url:'/events/codeforge',
+  };
+  const tag = value => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+  const result = parseCampusJsonLd(tag([
+    event,{...event, name:'CodeForge Workshop', url:'/events/workshop'},
+    {...event, '@type':'https://unrelated.example.org/Hackathon', url:'/events/unrelated'},
+  ]), { id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage },range);
+  assert.deepEqual(result.leads.map(lead => lead.title),['CodeForge']);
+});

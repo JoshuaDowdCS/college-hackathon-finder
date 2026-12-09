@@ -339,7 +339,7 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
             assert.equal(rows[0]?.error, 'attempt reserved', 'reservation must be visible before calling Brave');
             assert.equal(rows[0]?.last_success, null);
           });
-          return Response.json({ web: { results: [{ title: 'Fixture Hacks', url: 'https://fixture-hacks.example.org/' }] } });
+          return Response.json({ web: { results: [{ title: 'Fixture Hacks', url: 'https://fixture-hacks.example.org/#edition' }] } });
         };
         await import(process.argv[1]);
         process.exitCode = 0;
@@ -380,8 +380,8 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
       const { rows } = await db.query(`SELECT campus_id,status,source_url,details,discovery_source_id
         FROM research.records WHERE discovery_source_id=ANY($1::text[])`, [searchIds]);
       assert.deepEqual(rows, [{
-        campus_id: pending, status: 'unresolved', source_url: 'https://fixture-hacks.example.org/',
-        details: { searchResultTitle: 'Fixture Hacks', searchDescription: '', organizerCandidate: 'https://fixture-hacks.example.org/' }, discovery_source_id: searchIds[1],
+        campus_id: pending, status: 'unresolved', source_url: 'https://fixture-hacks.example.org/#edition',
+        details: { searchResultTitle: 'Fixture Hacks', searchDescription: '', eventFragment:'#edition', organizerCandidate: 'https://fixture-hacks.example.org/#edition' }, discovery_source_id: searchIds[1],
       }]);
       assert.deepEqual(await runRefresh('', '0.005'),
         [{ source: searchIds[2], status: 'superseded', leads: 0 }], 'monthly cap blocks any further provider request');

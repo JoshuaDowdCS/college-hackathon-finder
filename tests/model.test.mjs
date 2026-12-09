@@ -137,3 +137,18 @@ test('publication accepts only public fields, official claims and HTTPS URLs', (
     assert.equal(publicUrl.safeParse(url).success,false);
   }
 });
+
+test('same-day Brave events retain distinct anchored identities in normal discovery results', () => {
+  const page = 'https://events.example.org/hackathons';
+  const source = fragment => ({
+    id:'websearch-fixture-' + fragment,
+    title:'Fixture Hacks',
+    source_url:page + fragment,
+    details:{ startsOn:'2027-01-02', organizerCandidate:page + fragment, eventFragment:fragment },
+  });
+  const report = combineDiscovery({
+    verified:[], archiveLeads:[source('#alpha'),source('#beta')],
+  });
+  assert.deepEqual(report.leadCandidates.map(lead => lead.url), [page + '#alpha', page + '#beta']);
+  assert.equal(report.counts.distinctLeadCandidates,2);
+});

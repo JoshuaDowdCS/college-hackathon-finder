@@ -54,7 +54,7 @@ test('search creates stable unresolved URL leads and only attempts the best orga
         hit(external),
         hit(`${page}?utm_source=test#edition`, '<strong>Fixture</strong> Hacks',
           { age: '2027-04-04T00:00:00', page_age: '2027-04-05T00:00:00', description: 'Published on 2027-04-06' }),
-        hit(page, 'Duplicate Hackathon'),
+        hit(page + '#%65dition', 'Duplicate Hackathon'),
       );
     },
     fetchPage: async url => {
@@ -68,7 +68,7 @@ test('search creates stable unresolved URL leads and only attempts the best orga
   assert.deepEqual(queries, ['"Fixture State College" hackathon']);
   assert.deepEqual(pages, [page]);
   assert.deepEqual(first.leads.map(lead => [lead.title, lead.state, lead.sourceUrl, lead.details]), [
-    ['Fixture Hacks', 'CA', page, resultDetails(page, { searchDescription: 'Published on 2027-04-06' })],
+    ['Fixture Hacks', 'CA', page + '#edition', resultDetails(page + '#edition', { searchDescription: 'Published on 2027-04-06', eventFragment:'#edition' })],
     ['Fixture Hacks', 'CA', external, resultDetails(external)],
   ]);
   assert.ok(first.leads.every(lead => /^websearch-123456-[a-f0-9]{24}$/.test(lead.id)));
@@ -348,4 +348,47 @@ test('independent pages reject inert school claims and accept explicit event aff
     });
     assert.equal((await source.fetchLeads(now)).leads[0].details.startsOn, date);
   }
+});
+
+test('a matching official Hackathon type establishes a date for a branded event name', async () => {
+  const source = makeBraveCampusSearchSource(campus, {
+    search: async () => result(hit(page,'CodeForge',{ description:'An annual student hackathon.' })),
+    fetchPage: async () => `<script type="application/ld+json">${JSON.stringify({
+      '@context':'https://schema.org', '@type':'Hackathon', '@id':page,
+      name:'CodeForge', startDate:'2027-03-13',
+    })}</script>`,
+  });
+  const found = await source.fetchLeads(now);
+  assert.equal(found.leads[0].title,'CodeForge');
+  assert.equal(found.leads[0].details.startsOn,'2027-03-13');
+});
+
+test('separate event fragments share one fetch and only an exact fragment can be withdrawn', async () => {
+  const list = 'https://events.fixture.edu/events';
+  const first = list + '#alpha';
+  const second = list + '#beta';
+  const requests = [];
+  let status = 'EventScheduled';
+  const source = makeBraveCampusSearchSource(campus, {
+    search: async () => result(hit(first),hit(second),hit(list + '#%62eta'),hit(list + '#%0Aunsafe')),
+    fetchPage: async url => {
+      requests.push(url);
+      return `<script type="application/ld+json">${JSON.stringify({
+        '@context':'https://schema.org', '@graph':[
+          { '@type':'Hackathon', '@id':'#alpha', name:'Fixture Hacks', startDate:'2027-03-06', eventStatus:status },
+          { '@type':'Hackathon', '@id':'#beta', name:'Fixture Hacks', startDate:'2027-03-06' },
+        ],
+      })}</script>`;
+    },
+  });
+  const initial = await source.fetchLeads(now);
+  assert.deepEqual(initial.leads.map(lead => [lead.sourceUrl,lead.details.startsOn]), [
+    [first,'2027-03-06'], [second,'2027-03-06'],
+  ]);
+  assert.notEqual(initial.leads[0].id,initial.leads[1].id);
+  status = 'EventCancelled';
+  const updated = await source.fetchLeads(now);
+  assert.deepEqual(updated.withdrawnIds,[initial.leads[0].id]);
+  assert.deepEqual(updated.leads.map(lead => lead.id),[initial.leads[1].id]);
+  assert.deepEqual(requests,[list,list]);
 });

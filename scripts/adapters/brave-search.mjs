@@ -71,6 +71,15 @@ function cleanText(text) {
     .replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim();
 }
 
+function resultFragment(url) {
+  if (!url.hash) return '';
+  try {
+    const fragment = decodeURIComponent(url.hash.slice(1));
+    if (!fragment || fragment.length > 160 || /[\s\p{Cc}\p{Cf}]/u.test(fragment) || fragment.includes(':~:')) return null;
+    return '#' + encodeURIComponent(fragment);
+  } catch { return null; }
+}
+
 export function pickBraveCampusHits(payload, campusHost) {
   const response = searchSchema.safeParse(payload);
   if (!response.success || (response.data.web && !Array.isArray(response.data.web.results))) {
@@ -93,8 +102,11 @@ export function pickBraveCampusHits(payload, campusHost) {
     if (!title || (!hackathonTerms.test(title) && adviceWords.test(title)) ||
         (!hackathonTerms.test(`${title} ${description}`) &&
           (articlePath || !brandedHacks.test(name) || /^hacks?$/i.test(name)))) continue;
-    const sourceUrl = normalizeSource(url);
-    if (!hits.has(sourceUrl)) hits.set(sourceUrl, { title, description, sourceUrl, sameCampus, resultFragment: url.hash });
+    const fragment = resultFragment(url);
+    if (fragment === null) continue;
+    const fetchUrl = normalizeSource(url);
+    const sourceUrl = fetchUrl + fragment;
+    if (!hits.has(sourceUrl)) hits.set(sourceUrl, { title, description, sourceUrl, fetchUrl, sameCampus, fragment });
   }
   return [...hits.values()].sort((a, b) => Number(b.sameCampus) - Number(a.sameCampus)).slice(0, resultLimit);
 }
@@ -115,16 +127,14 @@ function titlesIdentifyHit(hitTitle, eventTitle) {
 
 function matchesHitIdentity(hit, title, declaredUrl) {
   if (!titlesIdentifyHit(hit.title, title)) return false;
-  // No declared URL means the event is the fetched page. A declared URL must
-  // be that page, including organizer sites that are not on the campus .edu.
-  if (declaredUrl == null) return true;
+  // A fragment identifies one event on the page. Structured evidence must
+  // identify that same fragment, rather than merely using the page's URL.
+  if (declaredUrl == null) return !hit.fragment;
   if (declaredUrl === false) return false;
   try {
     const declared = new URL(declaredUrl);
-    return normalizeSource(declared) === normalizeSource(hit.sourceUrl) &&
-      (!declared.hash || declared.hash === hit.resultFragment);
-  }
-  catch { return false; }
+    return normalizeSource(declared) === hit.fetchUrl && resultFragment(declared) === hit.fragment;
+  } catch { return false; }
 }
 
 function eventEvidence(html, source, hit, now) {
@@ -141,14 +151,17 @@ function eventEvidence(html, source, hit, now) {
     timeZone: source.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(now);
   const through = new Date(Date.parse(`${today}T00:00:00Z`) + 365 * 86_400_000).toISOString().slice(0, 10);
-  const { leads, canceledEvents = [] } = parseCampusJsonLd(html, {
-    ...source, sourceUrl: hit.sourceUrl,
+  const { leads, canceledEvents } = parseCampusJsonLd(html, {
+    ...source, sourceUrl: hit.fetchUrl,
   }, { today, through, scripts });
-  const matches = leads.filter(lead =>
-    matchesCampus(lead) && matchesHitIdentity(hit, lead.title, lead.declaredUrl));
-  if (matches.length === 1) return { kind: 'dated', lead: matches[0] };
-  const canceled = canceledEvents.filter(event => matchesCampus(event) && matchesHitIdentity(hit, event.title, event.declaredUrl));
-  if (canceled.length === 1) return { kind: 'canceled' };
+  return { leads: leads.filter(matchesCampus), canceledEvents: canceledEvents.filter(matchesCampus) };
+}
+
+function evidenceForHit(page, hit) {
+  const matches = page.leads.filter(lead => matchesHitIdentity(hit, lead.title, lead.declaredUrl));
+  const canceled = page.canceledEvents.filter(event => matchesHitIdentity(hit, event.title, event.declaredUrl));
+  if (matches.length === 1 && !canceled.length) return { kind: 'dated', lead: matches[0] };
+  if (!matches.length && canceled.length === 1) return { kind: 'canceled' };
   return { kind: 'undated' };
 }
 
@@ -160,7 +173,7 @@ export function makeBraveCampusSearchSource(config, {
   if (!campusUrl?.hostname.endsWith('.edu')) throw new Error('Invalid Brave campus origin');
   const id = braveCampusSourceId(source.campusId);
   return {
-    id, url: endpoint, campusId: source.campusId, campusName: source.campusName, allowEmpty: true,
+    id, url: endpoint, campusId: source.campusId, campusName: source.campusName, allowEmpty: true, preserveResultFragments: true,
     async fetchLeads(now = new Date()) {
       const key = braveLiveKey();
       if (!search && !key) return { leads: [], unsupported: true };
@@ -168,39 +181,45 @@ export function makeBraveCampusSearchSource(config, {
       const query = `"${name}" hackathon`;
       if (metrics) metrics.queries++;
       const hits = pickBraveCampusHits(await (search ? search(query) : braveSearch(query, key)), campusUrl.hostname);
-      let evidence = { kind: 'unchecked' };
+      let page = null;
       if (hits.length) {
         if (metrics) metrics.pageRequests++;
         try {
-          evidence = eventEvidence(await fetchPage(hits[0].sourceUrl), { ...source, id }, hits[0], now);
+          page = eventEvidence(await fetchPage(hits[0].fetchUrl), { ...source, id }, hits[0], now);
         } catch {
           // An unavailable organizer page does not invalidate the search hit.
           if (metrics) metrics.pageFailures++;
         }
       }
-      const withdrawnIds = evidence.kind === 'canceled' ? [leadIdFor(id, hits[0].sourceUrl)] : [];
-      return {
-        withdrawnIds,
-        leads: hits.map(({ title, description, sourceUrl }, index) => {
-          const event = index === 0 && evidence.kind === 'dated' ? evidence.lead : null;
-          const clearDates = index === 0 && evidence.kind === 'undated';
-          return {
-            id: leadIdFor(id, sourceUrl),
-            title: event?.title ?? title,
-            state: source.state,
-            notes: event ? 'Brave Search lead with an explicit organizer page date. Confirm before publishing.' :
-              'Brave Search lead. Confirm the event and date with the organizer.',
-            sourceUrl,
-            details: {
-              searchResultTitle: title,
-              searchDescription: description,
-              ...(event?.details ?? {}),
-              ...(clearDates ? { startsOn: null, endsOn: null } : {}),
-              organizerCandidate: sourceUrl,
-            },
-          };
-        }).filter(lead => !withdrawnIds.includes(lead.id)),
-      };
+      const withdrawnIds = [];
+      const leads = [];
+      for (const hit of hits) {
+        const { title, description, sourceUrl, fetchUrl, fragment } = hit;
+        const leadId = leadIdFor(id, sourceUrl);
+        const evidence = page && fetchUrl === hits[0].fetchUrl ? evidenceForHit(page, hit) : { kind: 'unchecked' };
+        if (evidence.kind === 'canceled') {
+          withdrawnIds.push(leadId);
+          continue;
+        }
+        const event = evidence.kind === 'dated' ? evidence.lead : null;
+        leads.push({
+          id: leadId,
+          title: event?.title ?? title,
+          state: source.state,
+          notes: event ? 'Brave Search lead with an explicit organizer page date. Confirm before publishing.' :
+            'Brave Search lead. Confirm the event and date with the organizer.',
+          sourceUrl,
+          details: {
+            searchResultTitle: title,
+            searchDescription: description,
+            ...(event?.details ?? {}),
+            ...(evidence.kind === 'undated' ? { startsOn: null, endsOn: null } : {}),
+            ...(fragment ? { eventFragment: fragment } : {}),
+            organizerCandidate: sourceUrl,
+          },
+        });
+      }
+      return { withdrawnIds, leads };
     },
   };
 }
