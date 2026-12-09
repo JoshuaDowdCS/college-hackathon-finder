@@ -28,6 +28,7 @@ function archiveCandidate(row) {
     source:row.source_url,
     organizerUrl,
     preserveFragment: Boolean(details.eventFragment),
+    eventIdentity: details.eventIdentity === true || Boolean(details.eventFragment),
     note:row.notes,
   };
 }
@@ -45,8 +46,7 @@ function eventSpecificUrl(value) {
   try {
     const url = new URL(value);
     const path = url.pathname.toLowerCase().replace(/\/+$/, '');
-    if (!path || /\.(?:ics|ical|ifb|rss|atom|xml|json|csv)$/.test(path)) return false;
-    return !/^\/(?:events?|calendar|activities|happenings|hackathons?|student-life|campus-life)$/.test(path);
+    return /^\/(?:event|events)\/(?:\d+|[a-z0-9_-]+-\d+)$/i.test(path);
   } catch { return false; }
 }
 
@@ -80,7 +80,11 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
     for (const link of [event.organizer ?? event.organizer_url,event.application ?? event.application_url,...(event.sources ?? []).map(item => item.url)]) {
       for (const preserveFragment of [false, true]) {
         const key = eventKey(link,event.startsOn,preserveFragment);
-        if (key) confirmedEvents.set(key,event);
+        if (key) {
+          const matches = confirmedEvents.get(key) ?? [];
+          if (!matches.includes(event)) matches.push(event);
+          confirmedEvents.set(key,matches);
+        }
       }
     }
   }
@@ -92,13 +96,23 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
   for (const candidate of dated) {
     const organizer = canonical(candidate.organizerUrl,candidate.preserveFragment);
     const source = canonical(candidate.source,candidate.preserveFragment);
-    const sameSpecificUrl = organizer && organizer === source && eventSpecificUrl(organizer);
+    const sameSpecificUrl = organizer && organizer === source &&
+      (candidate.eventIdentity || eventSpecificUrl(organizer));
     const organizerKey = organizer && (organizer !== source || sameSpecificUrl)
       ? eventKey(organizer,candidate.startsOn,candidate.preserveFragment) : null;
     const identityUrls = [...new Set([organizer,source].filter(Boolean))];
-    const verified = (organizerKey && confirmedEvents.get(organizerKey)) ??
-      identityUrls.map(url => confirmedEvents.get(`${url}|${candidate.startsOn}`))
-        .find(event => event && titleKey(event.name) === titleKey(candidate.title));
+    const candidates = new Set();
+    const eventKeys = new Set(identityUrls.map(url => `${url}|${candidate.startsOn}`));
+    if (organizerKey) eventKeys.add(organizerKey);
+    for (const key of eventKeys) for (const event of confirmedEvents.get(key) ?? []) candidates.add(event);
+    const candidateTitle = titleKey(candidate.title);
+    const exactMatches = [...candidates].filter(event =>
+      candidateTitle && (titleKey(event.name) === candidateTitle ||
+        (Array.isArray(event.aliases) && event.aliases.some(alias => titleKey(alias) === candidateTitle))),
+    );
+    const organizerMatches = organizerKey ? confirmedEvents.get(organizerKey) ?? [] : [];
+    const verified = exactMatches.length === 1 ? exactMatches[0] :
+      exactMatches.length === 0 && organizerMatches.length === 1 ? organizerMatches[0] : null;
     const verifiedId = verified?.id;
     if (verifiedId) {
       const title = typeof candidate.title === 'string' ? candidate.title.trim() : '';
@@ -121,7 +135,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
       duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',leadId:existing.id,reason:'same canonical URL and start date'});
       continue;
     }
-    const {organizerUrl, preserveFragment, ...visibleCandidate} = candidate;
+    const {organizerUrl, preserveFragment, eventIdentity, ...visibleCandidate} = candidate;
     const lead = {...visibleCandidate,alsoFrom:[]};
     leads.push(lead);
     if (organizerKey) distinctByEvent.set(organizerKey,lead);

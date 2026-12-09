@@ -56,6 +56,7 @@ test('Localist retains the calendar event, external organizer and local occurren
       endsOn: '2027-01-03',
       location: 'Example City, CA',
       organizerCandidate: 'https://fixturehacks.org/',
+      eventIdentity: true,
     },
   }]);
 });

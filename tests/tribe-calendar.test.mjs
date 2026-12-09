@@ -53,6 +53,7 @@ test('TEC calendar fetch uses the documented query and retains same-campus event
   assert.deepEqual(result.leads[0].details, {
     startsOn: '2027-02-01', endsOn: '2027-02-02',
     organizerCandidate: 'https://events.example.edu/event/example-hackathon/',
+    eventIdentity: true,
   });
 });
 

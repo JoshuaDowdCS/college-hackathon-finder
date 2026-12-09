@@ -130,7 +130,7 @@ export function makeTribeCalendarSource(config, { fetchSource = fetchPublicEduTe
           state,
           sourceUrl,
           notes: 'Campus event-calendar lead. Confirm dates and eligibility with the organizer.',
-          details: { startsOn, endsOn, organizerCandidate: sourceUrl },
+          details: { startsOn, endsOn, organizerCandidate: sourceUrl, eventIdentity: true },
         });
       }
       return {

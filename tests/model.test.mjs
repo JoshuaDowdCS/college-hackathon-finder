@@ -135,11 +135,45 @@ test('a directory title for the same URL and date stays on the verified listing'
 test('same event-specific URL and date preserves a Localist title as a verified alias', () => {
   const result = combineDiscovery({
     verified:[{id:'verified-localist',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/events/42',application:null,sources:[]}],
-    archiveLeads:[{id:'localist-alias',title:'Fixture College Hacks',source_url:'https://events.example.edu/events/42',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42'}}],
+    archiveLeads:[{id:'localist-alias',title:'Fixture College Hacks',source_url:'https://events.example.edu/events/42',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42',eventIdentity:true}}],
     from:'2026-12-07',through:'2027-06-30',
   });
   assert.deepEqual(result.verified[0].aliases,['Fixture College Hacks']);
   assert.equal(result.leadCandidates.length,0);
+});
+test('nested shared event listings do not become event-specific by path depth', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-nested',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/student-life/events',application:null,sources:[]}],
+    archiveLeads:[{id:'nested-listing',title:'Fixture College Hacks',source_url:'https://events.example.edu/student-life/events',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/student-life/events'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified[0].aliases.length,0);
+  assert.equal(result.leadCandidates.length,1);
+});
+test('an exact title disambiguates verified events sharing an organizer and date', () => {
+  const result = combineDiscovery({
+    verified:[
+      {id:'verified-alpha',verification:'verified',name:'Alpha Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+      {id:'verified-beta',verification:'verified',name:'Beta Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+    ],
+    archiveLeads:[{id:'alpha-directory',title:'Alpha Hack',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/calendar'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.verified.map(event => event.aliases),[[],[]]);
+  assert.equal(result.leadCandidates.length,0);
+  assert.equal(result.deduplicated[0].verifiedId,'verified-alpha');
+});
+test('ambiguous organizer identity leaves a different title as a lead', () => {
+  const result = combineDiscovery({
+    verified:[
+      {id:'verified-alpha',verification:'verified',name:'Alpha Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+      {id:'verified-beta',verification:'verified',name:'Beta Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+    ],
+    archiveLeads:[{id:'ambiguous-directory',title:'Gamma Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/calendar'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified.every(event => event.aliases.length === 0),true);
+  assert.equal(result.leadCandidates.length,1);
 });
 test('same-day events on a shared events listing remain separate', () => {
   const result = combineDiscovery({
@@ -154,7 +188,7 @@ test('alias overflow leaves an extra same-event title scoreable as a lead', () =
   const aliases = Array.from({length:25},(_,index) => `Prior Alias ${index}`);
   const result = combineDiscovery({
     verified:[{id:'verified-cap',verification:'verified',name:'Campus Weekend',aliases,startsOn:'2027-02-01',organizer:'https://events.example.edu/events/42',application:null,sources:[]}],
-    archiveLeads:[{id:'overflow-alias',title:'Overflow Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42'}}],
+    archiveLeads:[{id:'overflow-alias',title:'Overflow Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42',eventIdentity:true}}],
     from:'2026-12-07',through:'2027-06-30',
   });
   assert.equal(result.verified[0].aliases.length,25);

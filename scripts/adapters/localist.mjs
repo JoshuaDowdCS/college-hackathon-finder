@@ -134,6 +134,7 @@ function parseLead(data, id, status, source, range) {
       endsOn,
       location: [city, eventState].filter(Boolean).join(', '),
       organizerCandidate: publicUrl.safeParse(data.url).data ?? sourceUrl,
+      eventIdentity: true,
     },
   };
 }
