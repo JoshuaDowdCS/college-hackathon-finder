@@ -296,9 +296,10 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
     `involve-${id}`, `tribe-${id}`, `ics-auto-${id}`,
     ...['root', 'events', 'calendar'].map(variant => `localist-auto-${id}-${variant}`),
   ]);
+  const liveWhaleIds = campusIds.map(id => `livewhale-${id}`);
   const searchIds = campusIds.map(id => `websearch-${id}`);
-  const existingProviders = providerIdsFor(active);
-  const sourceIds = [...providerIdsFor(campusIds), ...searchIds];
+  const existingProviders = [...providerIdsFor(active), ...active.map(id => `livewhale-${id}`)];
+  const sourceIds = [...providerIdsFor(campusIds), ...liveWhaleIds, ...searchIds];
   const refreshUrl = new URL('../scripts/refresh.mjs', import.meta.url).href;
   const dbUrl = new URL('../scripts/db.mjs', import.meta.url).href;
   const run = promisify(execFile);
@@ -311,6 +312,11 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         VALUES ($1,$2,now()-interval '25 hours',now(),'ipeds-level-interleave-v1')`, [cohortId, active]);
       await db.query(`INSERT INTO research.source_health (id,last_attempt)
         SELECT id,now()-interval '1 hour' FROM unnest($1::text[]) AS id`, [existingProviders]);
+      await db.query(`INSERT INTO research.source_health (id,last_attempt)
+        SELECT 'livewhale-' || id,now()-interval '1 hour' FROM unnest($1::text[]) AS id
+        ON CONFLICT(id) DO NOTHING`, [campusIds]);
+      await db.query(`INSERT INTO research.livewhale_progress(campus_id,version,progress)
+        SELECT id,1,'{"complete":true}'::jsonb FROM unnest($1::text[]) AS id`, [campusIds]);
       await db.query(`INSERT INTO research.source_health (id,last_attempt,error) VALUES ($1,now()-interval '1 hour','unsupported')`,
         [searchIds[0]]);
       const runRefresh = async (expectedCampus, budget = '10', check = () => {}) => {
@@ -418,6 +424,7 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
       await db.query('DELETE FROM research.records WHERE discovery_source_id=ANY($1::text[])', [searchIds]);
       await db.query('DELETE FROM research.campus_discovery_state WHERE id=$1', [cohortId]);
       await db.query('DELETE FROM research.source_health WHERE id=ANY($1::text[])', [sourceIds]);
+      await db.query('DELETE FROM research.livewhale_progress WHERE campus_id=ANY($1::text[])', [campusIds]);
       await db.query('DELETE FROM research.campuses WHERE id=ANY($1::text[])', [campusIds]);
       await db.query(`DELETE FROM research.brave_search_usage WHERE month_start=date_trunc('month',now() AT TIME ZONE 'UTC')::date`);
     }

@@ -13,13 +13,13 @@ export function interleaveSourceFamilies(families) {
   return result;
 }
 
-async function fetchSource(source, attemptedAt) {
+async function fetchSource(source, attemptedAt, paceRequest) {
   try {
-    const data = await source.fetchLeads();
+    const data = paceRequest ? await source.fetchLeads(attemptedAt, { paceRequest }) : await source.fetchLeads();
     if (data && !Array.isArray(data) && data.unsupported === true) {
-      return { source, attemptedAt, status: 'unsupported', error: 'unsupported' };
+      return { source, attemptedAt, status: 'unsupported', error: 'unsupported', liveWhaleProgress: data.liveWhaleProgress };
     }
-    const { leads, withdrawnIds = [], legacyWithdrawals = [] } = Array.isArray(data) ? { leads: data } : data;
+    const { leads, withdrawnIds = [], legacyWithdrawals = [], liveWhaleProgress } = Array.isArray(data) ? { leads: data } : data;
     const validId = id => typeof id === 'string' && id.startsWith(source.id + '-');
     if (!Array.isArray(leads) || !Array.isArray(withdrawnIds) ||
         !leads.every(lead => validId(lead?.id)) || !withdrawnIds.every(validId) ||
@@ -36,16 +36,35 @@ async function fetchSource(source, attemptedAt) {
       ...lead,
       sourceUrl: normalizeSource(lead.sourceUrl ?? source.url, { preserveFragment: source.preserveResultFragments }),
     }));
-    return { source, attemptedAt, leads: active, withdrawnIds: [...withdrawn],
+    return { source, attemptedAt, leads: active, withdrawnIds: [...withdrawn], liveWhaleProgress,
       legacyWithdrawals: legacyWithdrawals.map(item => ({ ...item, sourceUrl: normalizeSource(item.sourceUrl) })), error: null };
   } catch (error) {
     return { source, attemptedAt, status: 'failed', error: String(error?.message ?? error).slice(0, 160) };
   }
 }
 
-async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, legacyWithdrawals, error, status = 'ok' }) {
+export async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, legacyWithdrawals, liveWhaleProgress, error, status = 'ok' }) {
   const sourceStatus = error === 'unsupported' ? 'unsupported' : error ? 'failed' : status;
   return transaction(db, async () => {
+    const checkpoint = liveWhaleProgress;
+    if (checkpoint) {
+      const token = source.liveWhaleReservationToken ?? null;
+      const { rowCount } = await db.query(`
+        INSERT INTO research.livewhale_progress(campus_id,version,progress,updated_at)
+        VALUES ($1,$2 + 1,$3::jsonb,$4)
+        ON CONFLICT(campus_id) DO UPDATE SET version=EXCLUDED.version, progress=EXCLUDED.progress,
+          reservation_token=NULL, reserved_at=NULL, updated_at=EXCLUDED.updated_at
+        WHERE research.livewhale_progress.version=$2
+          AND ((research.livewhale_progress.reservation_token IS NULL AND $5::uuid IS NULL)
+            OR research.livewhale_progress.reservation_token=$5::uuid)
+        RETURNING campus_id
+      `, [source.campusId, checkpoint.expectedVersion, JSON.stringify(checkpoint.progress), attemptedAt, token]);
+      if (!rowCount) return { source: source.id, status: 'superseded', leads: 0 };
+    } else if (source.liveWhaleReservationToken) {
+      const { rowCount } = await db.query(`UPDATE research.livewhale_progress SET reservation_token=NULL,reserved_at=NULL
+        WHERE campus_id=$1 AND reservation_token=$2::uuid`, [source.campusId, source.liveWhaleReservationToken]);
+      if (!rowCount) return { source: source.id, status: 'superseded', leads: 0 };
+    }
     const { rowCount } = await db.query(`
       INSERT INTO research.source_health(id,last_attempt,last_success,consecutive_failures,error)
       VALUES ($1,$2,CASE WHEN $4='ok' THEN $2::timestamptz END,
@@ -146,7 +165,11 @@ export async function refreshSources(db, sources) {
             continue;
           }
         }
-        const result = await fetchSource(source, attemptedAt);
+        const paceRequest = source.launchPacedRequest ? async request => {
+          const { responsePromise } = await serializeWrite(() => source.launchPacedRequest(db, request));
+          return responsePromise;
+        } : null;
+        const result = await fetchSource(source, attemptedAt, paceRequest);
         if (fatal) return;
         await save({ ...result, index });
       } catch (error) {
