@@ -97,18 +97,36 @@ export function countCampusInvolveCandidates(campuses) {
   return listCampusInvolveCandidates(campuses).length;
 }
 
+const campusCalendarRetryBaseMs = 20 * 60 * 60 * 1000;
+const campusCalendarRetryMaximumMs = 7 * 24 * 60 * 60 * 1000;
+
+export function campusCalendarRetryDelayMs(state) {
+  const failures = Number(state?.consecutive_failures);
+  if (!Number.isSafeInteger(failures) || failures < 1) return campusCalendarRetryBaseMs;
+  return Math.min(campusCalendarRetryMaximumMs,
+    campusCalendarRetryBaseMs * (2 ** Math.min(failures - 1, 20)));
+}
+
+export function campusCalendarAttemptIsCoolingDown(state, now = new Date()) {
+  if (!state?.last_attempt) return false;
+  const attemptedAt = new Date(state.last_attempt).getTime();
+  if (!Number.isFinite(attemptedAt) || !Number.isFinite(now.getTime())) return false;
+  const delay = state.error === 'unsupported'
+    ? state.last_success ? campusCalendarRetryMaximumMs : campusCalendarRetryBaseMs
+    : state.error ? campusCalendarRetryDelayMs(state) : campusCalendarRetryBaseMs;
+  return now.getTime() - attemptedAt < delay;
+}
+
 export function selectCampusCalendarRetries(campuses, health, prefix, { now = new Date(), limit = 8, sourceIdFor } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new RangeError('Invalid calendar retry limit');
   const nowMs = now.getTime();
-  const recentWindow = 20 * 60 * 60 * 1000;
-  const unsupportedRetry = 7 * 24 * 60 * 60 * 1000;
   return campuses.flatMap(campus => {
     const state = health.get(sourceIdFor ? sourceIdFor(campus) : `${prefix}-${campus.campusId}`);
     if (!state?.last_attempt) return [];
     const attemptedAt = new Date(state.last_attempt).getTime();
-    if (!Number.isFinite(attemptedAt) || nowMs - attemptedAt < recentWindow) return [];
+    if (!Number.isFinite(attemptedAt) || campusCalendarAttemptIsCoolingDown(state, now)) return [];
     if (state.error === 'unsupported') {
-      return state.last_success && nowMs - attemptedAt >= unsupportedRetry ? [{ campus, attemptedAt }] : [];
+      return state.last_success && nowMs - attemptedAt >= campusCalendarRetryMaximumMs ? [{ campus, attemptedAt }] : [];
     }
     if (state.last_success || state.error) return [{ campus, attemptedAt }];
     return [];

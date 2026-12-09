@@ -217,6 +217,20 @@ test('request batching caps at 64 and prioritizes campuses not yet attempted', (
   assert.throws(() => selectLiveWhaleRequestBatch(campuses, progress, health, checked, 65), /Invalid/);
 });
 
+test('incomplete LiveWhale cursors respect active failure cooldowns', () => {
+  const campus = { campusId: '123456' };
+  const progress = new Map([['123456', { progress: { complete: false, termIndex: 1 } }]]);
+  const health = new Map([['livewhale-123456', { last_attempt: new Date('2027-01-01T00:00:00Z'),
+    consecutive_failures: 2, error: 'HTTP 503' }]]);
+  const coolingDown = new Set(['livewhale-123456']);
+  assert.deepEqual(selectLiveWhaleRequestBatch([campus], progress, health, coolingDown), []);
+  assert.deepEqual(selectLiveWhaleRequestBatch([campus], progress, health, new Set()), [campus],
+    'the incomplete cursor remains eligible after its cooldown expires');
+  assert.deepEqual(selectLiveWhaleRequestBatch([campus], progress,
+    new Map([['livewhale-123456', { ...health.get('livewhale-123456'), error: null }]]), coolingDown), [campus],
+  'successful incomplete scans retain their existing resume behavior');
+});
+
 test('shared LiveWhale pacer spaces concurrent starts by at least 1.1 seconds', async () => {
   let clock = 0;
   const starts = [];
