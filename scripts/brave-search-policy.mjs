@@ -17,7 +17,10 @@ export function braveMonthlyQueryLimit(env = process.env) {
 
 export function braveLiveKey(env = process.env) {
   const key = env.BRAVE_SEARCH_API_KEY?.trim();
-  return key && env.BRAVE_SEARCH_LIVE?.trim() === '1' && braveMonthlyQueryLimit(env) !== null ? key : null;
+  // Finder derives and persists lead fields from Search Results. Require written
+  // provider authorization for both derivative use and persistent retention.
+  return key && env.BRAVE_SEARCH_LIVE?.trim() === '1' &&
+    env.BRAVE_SEARCH_RETENTION_AUTHORIZED?.trim() === '1' && braveMonthlyQueryLimit(env) !== null ? key : null;
 }
 
 export function braveMaxPerRefresh(env = process.env) {
