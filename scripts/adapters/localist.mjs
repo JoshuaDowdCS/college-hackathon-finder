@@ -6,7 +6,6 @@ const pageSize = 100;
 const maxPages = 3;
 const descriptionTextLimit = 2_048;
 const searchTerms = ['hackathon', 'hackfest', 'hackday'];
-const lookaheadDays = 365;
 const day = z.iso.date();
 const publishedDate = z.union([day, z.iso.datetime({ offset: true })]);
 const sourceId = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
@@ -60,8 +59,11 @@ const withdrawnStatuses = ['canceled', 'cancelled', 'postponed'];
 const soldOutStatus = /^sold[\s_-]*out$/i;
 const soldOutTitle = /^\[?sold out\b/i;
 
-function subtractDays(value, days) {
-  return new Date(Date.parse(`${value}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+function shiftCalendarYear(value, years) {
+  const [year, month, date] = value.split('-').map(Number);
+  const targetYear = year + years;
+  const lastDay = new Date(Date.UTC(targetYear, month, 0)).getUTCDate();
+  return new Date(Date.UTC(targetYear, month - 1, Math.min(date, lastDay))).toISOString().slice(0, 10);
 }
 
 function occurrenceDate(value, allDay, calendarDate) {
@@ -196,11 +198,10 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
     url,
     allowEmpty: true,
     async fetchLeads(now = new Date()) {
-      const start = calendarDate(now);
-      const end = new Date(Date.parse(`${start}T00:00:00Z`) + lookaheadDays * 86_400_000)
-        .toISOString().slice(0, 10);
+      const start = now.toISOString().slice(0, 10);
+      const end = shiftCalendarYear(start, 1);
       const range = { start, end };
-      const previousStart = subtractDays(start, lookaheadDays);
+      const previousStart = shiftCalendarYear(start, -1);
       const previousRange = { start: previousStart, end: start };
       const leads = new Map();
       const withdrawnIds = new Set();
