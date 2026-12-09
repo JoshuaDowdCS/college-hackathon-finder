@@ -51,6 +51,62 @@ test('upcoming discovery keyset reads more than 500 leads sharing one checked_at
   });
 });
 
+test('interleaved campus sources persist leads when a base source fails', { skip: !connection }, async () => {
+  await database(connection, async db => {
+    const prefix = `cross-family-fixture-${randomUUID().replaceAll('-', '')}`;
+    const failingId = `${prefix}-base`;
+    const campusId = `${prefix}-campus`;
+    const leadId = `${campusId}-lead`;
+    const sources = interleaveSourceFamilies([
+      [{
+        id: failingId,
+        url: 'https://base.fixture.test/calendar',
+        fetchLeads: async () => { throw new Error('Synthetic base source failure'); },
+      }],
+      [{
+        id: campusId,
+        url: 'https://campus.fixture.test/calendar',
+        fetchLeads: async () => [{
+          id: leadId,
+          title: 'Synthetic Campus Hackathon',
+          state: 'CA',
+          sourceUrl: 'https://campus.fixture.test/event',
+          notes: 'Synthetic cross-family persistence fixture.',
+          details: { startsOn: '2027-05-01' },
+        }],
+      }],
+    ]);
+
+    try {
+      const result = await refreshSources(db, sources);
+      assert.equal(result.status, 'partial');
+      assert.deepEqual(result.sources.map(source => source.status), ['failed', 'ok']);
+
+      const health = await db.query(
+        'SELECT id,last_success,consecutive_failures,error FROM research.source_health WHERE id=ANY($1::text[]) ORDER BY id',
+        [[failingId, campusId]],
+      );
+      assert.equal(health.rows.length, 2);
+      const byId = new Map(health.rows.map(row => [row.id, row]));
+      assert.equal(byId.get(failingId).last_success, null);
+      assert.equal(byId.get(failingId).consecutive_failures, 1);
+      assert.equal(byId.get(failingId).error, 'Synthetic base source failure');
+      assert.ok(byId.get(campusId).last_success);
+      assert.equal(byId.get(campusId).consecutive_failures, 0);
+
+      const records = await db.query(
+        'SELECT title,status,discovery_source_id FROM research.records WHERE id=$1', [leadId],
+      );
+      assert.deepEqual(records.rows, [{
+        title: 'Synthetic Campus Hackathon', status: 'unresolved', discovery_source_id: campusId,
+      }]);
+    } finally {
+      await db.query('DELETE FROM research.records WHERE id=$1', [leadId]);
+      await db.query('DELETE FROM research.source_health WHERE id=ANY($1::text[])', [[failingId, campusId]]);
+    }
+  });
+});
+
 test('discovery refresh saves successful sources, tracks failures and preserves reviewed leads', { skip: !connection }, async () => {
   await database(connection, async db => {
     const lead = {
