@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeBraveCampusSearchSource, pickBraveCampusHits } from '../scripts/adapters/brave-search.mjs';
+import { makeBraveCampusSearchSources } from '../scripts/brave-refresh.mjs';
+import { loadBravePilot } from '../scripts/brave-search-policy.mjs';
 import { refreshSources } from '../scripts/discovery-refresh.mjs';
 
 const campus = {
@@ -26,6 +28,77 @@ function setEnv(t, { key, live, budget } = {}) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
+}
+
+function pilotCampuses() {
+  return Array.from({ length: 100 }, (_, index) => ({
+    campusId: String(100000 + index), campusName: `Fixture College ${index}`,
+    origin: 'https://www.fixture.edu/', state: 'CA', institutionType: 'four-year',
+    timeZone: 'America/Los_Angeles',
+  }));
+}
+
+function pilotDb() {
+  let pilot;
+  const sourceHealth = new Map();
+  return {
+    sourceHealth,
+    async query(sql, values = []) {
+      const statement = sql.trim();
+      if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(statement)) return { rowCount: null };
+      if (statement.includes('INSERT INTO research.brave_search_pilot')) {
+        pilot = { campus_ids: values[0], started_at: values[1], completed_at: null };
+        return { rowCount: 1 };
+      }
+      if (statement.includes('SELECT campus_ids,started_at,completed_at FROM research.brave_search_pilot')) {
+        return { rows: pilot ? [pilot] : [] };
+      }
+      if (statement.includes('INSERT INTO research.source_health (id,last_attempt,error)')) {
+        return { rows: [{ last_attempt: values[2] }], rowCount: 1 };
+      }
+      if (statement.includes('INSERT INTO research.source_health(id,last_attempt,last_success')) {
+        sourceHealth.set(values[0], { error: values[2], status: values[3] });
+        return { rowCount: 1 };
+      }
+      assert.fail(`Unexpected synthetic database query: ${statement}`);
+    },
+  };
+}
+
+for (const [label, env] of [
+  ['missing API key', { live: '1', budget: '10' }],
+  ['missing positive budget', { key: 'synthetic-only', live: '1' }],
+]) {
+  test(`disabled refresh persists the pilot and records unsupported sources with ${label}`, async t => {
+    setEnv(t, env);
+    const previousMax = process.env.BRAVE_SEARCH_MAX_PER_REFRESH;
+    delete process.env.BRAVE_SEARCH_MAX_PER_REFRESH;
+    t.after(() => {
+      if (previousMax === undefined) delete process.env.BRAVE_SEARCH_MAX_PER_REFRESH;
+      else process.env.BRAVE_SEARCH_MAX_PER_REFRESH = previousMax;
+    });
+    const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected outbound request'));
+    const campuses = pilotCampuses();
+    const now = new Date();
+    const db = pilotDb();
+    const pilot = await loadBravePilot(db, campuses, now);
+    assert.equal(pilot.campusIds.length, 100);
+    assert.deepEqual(pilot.campusIds, campuses.map(campus => campus.campusId));
+
+    const metrics = { queries: 0, pageRequests: 0, pageFailures: 0, budgetExhausted: false };
+    const sources = makeBraveCampusSearchSources({
+      candidates: campuses, pilot, health: new Map(), enabled: false, monthlyLimit: null,
+      metrics, deadline: now.getTime() + 90_000, now,
+    });
+    assert.equal(sources.length, 8);
+    const refreshed = await refreshSources(db, sources);
+    assert.equal(refreshed.status, 'ok');
+    assert.equal(refreshed.sources.length, 8);
+    assert.ok(refreshed.sources.every(source => source.status === 'unsupported'), JSON.stringify(refreshed.sources));
+    assert.deepEqual([...db.sourceHealth.values()], Array(8).fill({ error: 'unsupported', status: 'unsupported' }));
+    assert.equal(fetch.mock.callCount(), 0);
+    assert.deepEqual(metrics, { queries: 0, pageRequests: 0, pageFailures: 0, budgetExhausted: false });
+  });
 }
 
 for (const [label, env] of [

@@ -11,8 +11,9 @@ import { makeInvolveSource } from './adapters/involve.mjs';
 import { makeTribeCalendarSource } from './adapters/tribe-calendar.mjs';
 import { makeCampusIcsSource } from './adapters/campus-ical.mjs';
 import { initialLiveWhaleProgress, liveWhaleRequestIntervalMs, makeLiveWhaleSource } from './adapters/livewhale.mjs';
-import { braveCampusSourceId, makeBraveCampusSearchSource } from './adapters/brave-search.mjs';
-import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot, reserveBraveAttempt } from './brave-search-policy.mjs';
+import { braveLiveKey, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot } from './brave-search-policy.mjs';
+import { makeBraveCampusSearchSources } from './brave-refresh.mjs';
+import { braveCampusSourceId } from './adapters/brave-search.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
 import { planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
 import { launchPacedLiveWhaleRequest, maskIncompleteLiveWhaleHealth, reserveLiveWhaleCampus, selectLiveWhaleRequestBatch } from './livewhale-state.mjs';
@@ -75,10 +76,8 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const checkedRecently = new Set(healthRows.filter(row => row.last_attempt && nowMs - new Date(row.last_attempt).getTime() < 20 * 60 * 60 * 1000).map(row => row.id));
   const candidates = listCampusInvolveCandidates(rows);
   const cohortHealth = maskIncompleteLiveWhaleHealth(health, candidates, liveWhaleProgressByCampus);
-  const pilot = braveEnabled ? await loadBravePilot(db, candidates, now) : { campusIds: [], startedAt: null };
-  const pilotIds = new Set(pilot.campusIds);
+  const pilot = await loadBravePilot(db, candidates, now);
   pilotCompletedAt = pilot.completedAt ?? null;
-  pilotSize = pilotIds.size;
   const searchHealth = campusId => health.get(braveCampusSourceId(campusId));
   const searchComplete = campusId => {
     const success = searchHealth(campusId)?.last_success;
@@ -106,28 +105,14 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     now,
     limit: campusInvolveBatchSize,
   });
+  const pilotIds = new Set(pilot.campusIds);
+  pilotSize = pilotIds.size;
   const pilotCampuses = pilotCompletedAt ? [] : candidates.filter(campus => pilotIds.has(campus.campusId));
   campusSearchPending = pilotCompletedAt ? 0 : pilot.campusIds.filter(id => !searchComplete(id)).length;
-  const campusSearchSources = pilotCampuses.filter(campus =>
-    braveAttemptDue(searchHealth(campus.campusId), pilot.startedAt, now, { enabled: braveEnabled }),
-  ).sort((a, b) => Number(new Date(searchHealth(a.campusId)?.last_attempt ?? 0)) - Number(new Date(searchHealth(b.campusId)?.last_attempt ?? 0)))
-    .slice(0, braveMaxPerRefresh()).map(campus => {
-      const source = makeBraveCampusSearchSource(campus, { metrics: braveMetrics });
-      return {
-        ...source,
-        async reserveAttempt(db, attemptedAt) {
-          if (braveMetrics.budgetExhausted || attemptedAt.getTime() >= braveDeadline) return null;
-          const reservation = await reserveBraveAttempt(db, source.id, pilot.startedAt, attemptedAt, {
-            monthlyLimit: braveMonthlyLimit, activePilot: true,
-          });
-          if (reservation === braveBudgetExhausted) {
-            braveMetrics.budgetExhausted = true;
-            return null;
-          }
-          return reservation;
-        },
-      };
-    });
+  const campusSearchSources = makeBraveCampusSearchSources({
+    candidates: pilotCampuses, pilot, health, enabled: braveEnabled, monthlyLimit: braveMonthlyLimit,
+    metrics: braveMetrics, deadline: braveDeadline, now,
+  });
   const confirmed = selectCampusCalendarRetries(candidates, health, 'involve', { now, limit: campusInvolveConfirmedLimit });
   const confirmedTribe = selectCampusCalendarRetries(candidates, health, 'tribe', { now, limit: 4 });
   const confirmedLocalist = selectCampusCalendarRetries(localistAutoCandidates, health, 'localist-auto', {
