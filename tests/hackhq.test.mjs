@@ -28,18 +28,27 @@ test('HackHQ provides dated U.S. leads without promoting directory verification'
   }]);
 });
 
-test('HackHQ skips unsupported or stale rows and treats an unrecognized feed as a failure', () => {
+test('HackHQ skips unsupported or out-of-window rows and treats an unrecognized feed as a failure', () => {
   assert.deepEqual(parse([
     { ...listing, locations: ['Toronto, ON'] },
     { ...listing, startDate: null },
-    { ...listing, startDate: '2026-01-01', endDate: null },
-    { ...listing, endDate: '2027-01-31' },
-    { ...listing, active: false },
+    { ...listing, startDate: '2025-01-01', endDate: null },
+    { ...listing, startDate: '2028-01-01' },
+    { ...listing, active: false, startDate: '2028-01-01' },
     { ...listing, source: 'Devpost' },
   ]), { leads: [], withdrawnIds: [] });
   assert.deepEqual(parse([{ ...listing, source: 'Devpost' }]), { leads: [], withdrawnIds: [] });
   assert.throws(() => parse([{ unrelated: true }]), /Unrecognized/);
   assert.throws(() => parse([]));
+});
+
+test('HackHQ uses a UTC rolling window and retains inactive ended editions', () => {
+  const start = { ...listing, active: false, startDate: '2026-12-08', endDate: '2026-12-09' };
+  const result = parse([start, { ...listing, id: '5e18f18e-f5b0-49ae-9ea4-bd150ac9876c', startDate: '2025-12-07' },
+    { ...listing, id: '7d5b58ef-c1a1-4da9-a82c-90f966c1a114', startDate: '2027-12-09' }]);
+  assert.deepEqual(result.leads.map(row => row.id), ['hackhq-' + listing.id]);
+  assert.equal(result.leads[0].details.startsOn, '2026-12-08');
+  assert.deepEqual(result.withdrawnIds, []);
 });
 
 test('HackHQ preserves explicit withdrawals even if duplicate active rows exist', () => {
