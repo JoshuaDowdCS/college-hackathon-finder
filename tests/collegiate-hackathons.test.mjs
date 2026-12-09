@@ -136,6 +136,26 @@ test('Schema.org start takes precedence over HTML time and ambiguous starts are 
   assert.equal(pageStartDate(repeatedDate, window), null);
 });
 
+test('Schema.org object vocabularies and prefixes qualify only canonical event dates', () => {
+  const vocabContext = `<script type="application/ld+json">${JSON.stringify({
+    '@context': { '@vocab': 'https://schema.org/' }, '@type': 'Event', startDate: '2027-06-03',
+  })}</script>`;
+  assert.equal(pageStartDate(vocabContext, window), '2027-06-03');
+  const prefixContext = `<script type="application/ld+json">${JSON.stringify({
+    '@context': { schema: 'https://schema.org/', startDate: 'schema:startDate' },
+    '@type': 'schema:Event', startDate: '2027-06-03',
+  })}</script>`;
+  assert.equal(pageStartDate(prefixContext, window), '2027-06-03');
+});
+
+test('inherited startDate overrides are rejected in child graph events', () => {
+  const markup = `<script type="application/ld+json">${JSON.stringify({
+    '@context': ['https://schema.org', { startDate: 'https://attacker.example/start' }],
+    '@graph': [{ '@type': 'Event', startDate: '2027-06-03' }],
+  })}</script>`;
+  assert.equal(pageStartDate(markup, window), null);
+});
+
 test('Schema.org aliases overridden by custom or unknown contexts cannot qualify dates', () => {
   const customType = `<script type="application/ld+json">${JSON.stringify({
     '@context': ['https://schema.org', { Event: 'https://attacker.example/NotAnEvent' }],
