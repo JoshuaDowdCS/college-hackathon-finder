@@ -48,6 +48,10 @@ function datePart(value) {
   return match[1];
 }
 
+function shiftDays(value, days) {
+  return new Date(Date.parse(`${value}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
 export function makeTribeCalendarSource(config, { fetchSource = fetchPublicEduText } = {}) {
   const { id, campusId, campusName, state, timeZone, origin } = configuration.parse(config);
   const base = new URL(origin);
@@ -62,41 +66,62 @@ export function makeTribeCalendarSource(config, { fetchSource = fetchPublicEduTe
     allowEmpty: true,
     async fetchLeads(now = new Date()) {
       const today = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-      const through = new Date(Date.parse(`${today}T00:00:00Z`) + horizonDays * 86_400_000).toISOString().slice(0, 10);
       const request = new URL(url);
-      request.searchParams.set('start_date', `${today} 00:00:00`);
-      request.searchParams.set('end_date', `${through} 23:59:59`);
+      const priorStart = shiftDays(today, -horizonDays);
+      const priorEnd = shiftDays(today, -1);
+      const through = shiftDays(today, horizonDays);
 
-      const rows = [];
-      let pageCount;
-      for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
-        request.searchParams.set('page', String(pageNumber));
-        let response;
-        try {
-          response = await fetchSource(request.href, { timeoutMs: 5000 });
-        } catch (error) {
-          if (pageNumber === 1 && /^HTTP (?:401|403|404|405)$/.test(String(error?.message ?? error))) {
-            return { leads: [], unsupported: true };
+      const fetchRange = async (start, end) => {
+        const rows = [];
+        let pageCount;
+        for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+          request.searchParams.set('start_date', `${start} 00:00:00`);
+          request.searchParams.set('end_date', `${end} 23:59:59`);
+          request.searchParams.set('page', String(pageNumber));
+          let response;
+          try {
+            response = await fetchSource(request.href, { timeoutMs: 5000 });
+          } catch (error) {
+            if (pageNumber === 1 && /^HTTP (?:401|403|404|405)$/.test(String(error?.message ?? error))) {
+              return { unsupported: true };
+            }
+            throw error;
           }
-          throw error;
+          const page = payload.parse(JSON.parse(response));
+          if (page.total_pages === 0 && page.events.length > 0) {
+            throw new Error('Campus Events Calendar returned events without page metadata');
+          }
+          if (page.total_pages > maxPages) return { overflow: true };
+          if (pageCount !== undefined && page.total_pages !== pageCount) {
+            throw new Error('Campus Events Calendar page count changed during pagination');
+          }
+          pageCount = page.total_pages;
+          if (pageCount === 0) break;
+          if (pageNumber > pageCount || (pageCount > 1 && page.events.length === 0)) {
+            throw new Error('Campus Events Calendar returned inconsistent page metadata');
+          }
+          rows.push(...page.events);
+          if (pageNumber === pageCount) break;
         }
-        const page = payload.parse(JSON.parse(response));
-        if (page.total_pages === 0 && page.events.length > 0) {
-          throw new Error('Campus Events Calendar returned events without page metadata');
+        return { rows };
+      };
+
+      const forward = await fetchRange(today, through);
+      if (forward.unsupported) return { leads: [], unsupported: true };
+      if (forward.overflow) throw new Error('Campus Events Calendar response exceeds the three-page limit');
+      const rows = [...forward.rows];
+      try {
+        const prior = await fetchRange(priorStart, priorEnd);
+        if (!prior.unsupported && !prior.overflow) rows.push(...prior.rows);
+        else if (prior.overflow) {
+          // The broad previous-year response is too large. Retry from today,
+          // preserving the already collected forward rows if this is transient.
+          const retry = await fetchRange(today, through);
+          if (!retry.unsupported && !retry.overflow) rows.push(...retry.rows);
         }
-        if (page.total_pages > maxPages) {
-          throw new Error('Campus Events Calendar response exceeds the three-page limit');
-        }
-        if (pageCount !== undefined && page.total_pages !== pageCount) {
-          throw new Error('Campus Events Calendar page count changed during pagination');
-        }
-        pageCount = page.total_pages;
-        if (pageCount === 0) break;
-        if (pageNumber > pageCount || (pageCount > 1 && page.events.length === 0)) {
-          throw new Error('Campus Events Calendar returned inconsistent page metadata');
-        }
-        rows.push(...page.events);
-        if (pageNumber === pageCount) break;
+      } catch {
+        // Prior-year results are optional: a partial or failed past query must
+        // not discard the successful current/future response.
       }
 
       const leads = new Map();
@@ -115,7 +140,7 @@ export function makeTribeCalendarSource(config, { fetchSource = fetchPublicEduTe
             (!hackathonTitle.test(data.title) && !metadataMatch) || supportTitle.test(data.title)) continue;
         const startsOn = datePart(data.start_date);
         const endsOn = data.end_date ? datePart(data.end_date) : null;
-        if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
+        if (!startsOn || startsOn < priorStart || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
         const eventUrl = new URL(data.url);
         if (eventUrl.protocol !== 'https:' && eventUrl.protocol !== 'http:') continue;
         if (eventUrl.hostname !== base.hostname || eventUrl.port) continue;

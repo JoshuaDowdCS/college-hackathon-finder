@@ -26,10 +26,10 @@ function event(overrides = {}) {
 }
 
 test('TEC calendar fetch uses the documented query and retains same-campus events as leads', async () => {
-  let requested;
+  const requested = [];
   const source = makeTribeCalendarSource(config, {
     async fetchSource(url) {
-      requested = new URL(url);
+      requested.push(new URL(url));
       return JSON.stringify({ events: [
         event(),
         event({ id: 124, title: 'Hack North Campus', url: 'https://events.example.edu//event/hack-north/' }),
@@ -41,10 +41,12 @@ test('TEC calendar fetch uses the documented query and retains same-campus event
     },
   });
   const result = await source.fetchLeads(today);
-  assert.equal(requested.origin, config.origin.slice(0, -1));
-  assert.equal(requested.pathname, '/wp-json/tribe/events/v1/events');
-  assert.equal(requested.searchParams.get('search'), 'hack');
-  assert.equal(requested.searchParams.get('start_date'), '2027-01-10 00:00:00');
+  assert.equal(requested[0].origin, config.origin.slice(0, -1));
+  assert.equal(requested[0].pathname, '/wp-json/tribe/events/v1/events');
+  assert.equal(requested[0].searchParams.get('search'), 'hack');
+  assert.equal(requested[0].searchParams.get('start_date'), '2027-01-10 00:00:00');
+  assert.equal(requested[1].searchParams.get('start_date'), '2026-01-10 00:00:00');
+  assert.equal(requested[1].searchParams.get('end_date'), '2027-01-09 23:59:59');
   assert.equal(source.campusId, config.campusId);
   assert.equal(result.leads.length, 2);
   assert.equal(result.leads[0].id, 'tribe-example-123');
@@ -118,8 +120,91 @@ test('TEC calendar retrieves and combines later pages within the fixed cap', asy
     },
   });
   const result = await source.fetchLeads(today);
-  assert.deepEqual(requestedPages, ['1', '2']);
+  assert.deepEqual(requestedPages, ['1', '2', '1', '2']);
   assert.deepEqual(result.leads.map(lead => lead.id), ['tribe-example-1', 'tribe-example-2']);
+});
+
+test('TEC calendar retains ended prior-year editions and queries disjoint date ranges', async () => {
+  const requested = [];
+  const source = makeTribeCalendarSource(config, {
+    async fetchSource(url) {
+      const request = new URL(url);
+      requested.push(request);
+      const rows = request.searchParams.get('start_date') === '2026-01-10 00:00:00'
+        ? [event({ id: 301, title: 'Past Hackathon', start_date: '2026-05-10 09:00:00', end_date: '2026-05-11 17:00:00' })]
+        : [event({ id: 302, title: 'Future Hackathon', start_date: '2027-05-10 09:00:00', end_date: null })];
+      return JSON.stringify({ events: rows, total_pages: 1 });
+    },
+  });
+  const result = await source.fetchLeads(today);
+  assert.deepEqual(requested.map(request => [request.searchParams.get('start_date'), request.searchParams.get('end_date')]), [
+    ['2027-01-10 00:00:00', '2028-01-10 23:59:59'],
+    ['2026-01-10 00:00:00', '2027-01-09 23:59:59'],
+  ]);
+  assert.deepEqual(result.leads.map(lead => lead.id), ['tribe-example-302', 'tribe-example-301']);
+  assert.equal(result.leads[1].details.startsOn, '2026-05-10');
+});
+
+test('TEC calendar retries an over-cap prior-year query from today without losing forward leads', async () => {
+  const starts = [];
+  let forwardQueries = 0;
+  let retryPage = 0;
+  const source = makeTribeCalendarSource(config, {
+    async fetchSource(url) {
+      const request = new URL(url);
+      const start = request.searchParams.get('start_date');
+      const page = Number(request.searchParams.get('page'));
+      starts.push([start, page]);
+      if (start === '2026-01-10 00:00:00') return JSON.stringify({ events: [], total_pages: 4 });
+      forwardQueries += 1;
+      if (forwardQueries === 1) return JSON.stringify({ events: [event({ id: 310 })], total_pages: 1 });
+      retryPage += 1;
+      return JSON.stringify({ events: [event({ id: 310 + retryPage })], total_pages: 3 });
+    },
+  });
+  const result = await source.fetchLeads(today);
+  assert.deepEqual(starts, [
+    ['2027-01-10 00:00:00', 1],
+    ['2026-01-10 00:00:00', 1],
+    ['2027-01-10 00:00:00', 1],
+    ['2027-01-10 00:00:00', 2],
+    ['2027-01-10 00:00:00', 3],
+  ]);
+  assert.deepEqual(result.leads.map(lead => lead.id), [
+    'tribe-example-310', 'tribe-example-311', 'tribe-example-312', 'tribe-example-313',
+  ]);
+});
+
+test('TEC calendar keeps forward leads when the optional prior-year query fails', async () => {
+  const starts = [];
+  const source = makeTribeCalendarSource(config, {
+    async fetchSource(url) {
+      const request = new URL(url);
+      starts.push(request.searchParams.get('start_date'));
+      if (request.searchParams.get('start_date') === '2026-01-10 00:00:00') throw new Error('HTTP 503');
+      return JSON.stringify({ events: [event({ id: 320 })], total_pages: 1 });
+    },
+  });
+  const result = await source.fetchLeads(today);
+  assert.deepEqual(starts, ['2027-01-10 00:00:00', '2026-01-10 00:00:00']);
+  assert.deepEqual(result.leads.map(lead => lead.id), ['tribe-example-320']);
+});
+
+test('TEC calendar keeps the existing three-page cap for each date interval', async () => {
+  const requested = [];
+  const source = makeTribeCalendarSource(config, {
+    async fetchSource(url) {
+      const request = new URL(url);
+      requested.push([request.searchParams.get('start_date'), Number(request.searchParams.get('page'))]);
+      return JSON.stringify({ events: [event({ id: requested.length })], total_pages: 3 });
+    },
+  });
+  const result = await source.fetchLeads(today);
+  assert.deepEqual(requested, [
+    ['2027-01-10 00:00:00', 1], ['2027-01-10 00:00:00', 2], ['2027-01-10 00:00:00', 3],
+    ['2026-01-10 00:00:00', 1], ['2026-01-10 00:00:00', 2], ['2026-01-10 00:00:00', 3],
+  ]);
+  assert.equal(result.leads.length, 6);
 });
 
 test('TEC calendar accepts an empty result with zero or one page', async () => {
