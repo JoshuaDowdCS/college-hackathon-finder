@@ -63,6 +63,11 @@ function sourceIdentityKey(url, startsOn, title) {
   return key && normalizedTitle ? `${key}|${normalizedTitle}` : null;
 }
 
+function isDirectoryRow(candidate) {
+  return candidate.id.startsWith('hackathon-listings-') ||
+    candidate.id.startsWith('collegiate-hackathons-');
+}
+
 export function combineDiscovery({verified,archiveLeads,from,through}) {
   const dated = [];
   let undatedArchiveLeads = 0;
@@ -98,7 +103,8 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
     const source = canonical(candidate.source,candidate.preserveFragment);
     const sameSpecificUrl = organizer && organizer === source &&
       (candidate.eventIdentity || eventSpecificUrl(organizer));
-    const organizerKey = organizer && (organizer !== source || sameSpecificUrl)
+    const sameDirectoryOrganizer = organizer && organizer === source && isDirectoryRow(candidate);
+    const organizerKey = organizer && (organizer !== source || sameSpecificUrl || sameDirectoryOrganizer)
       ? eventKey(organizer,candidate.startsOn,candidate.preserveFragment) : null;
     const identityUrls = [...new Set([organizer,source].filter(Boolean))];
     const candidates = new Set();
