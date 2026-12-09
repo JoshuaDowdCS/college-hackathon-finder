@@ -30,7 +30,7 @@ test('upcoming catalog query uses shared status logic and only selects verified 
   assert.match(sql,/starts_on >= current_date/);
   assert.match(sql,/verification=\$1/);
   assert.match(sql,/effective_status/);
-  assert.match(sql,/deadline_at,time_zone,organizer_url,application_url,sources/);
+  assert.match(sql,/deadline_at,time_zone,organizer_url,application_url,sources,aliases/);
   assert.ok(bindings.includes('verified'));
 });
 test('explicit CLI dates must be valid and ordered', () => {
@@ -115,6 +115,120 @@ test('discovery results scope dated leads, label undated leads and deduplicate e
   assert.equal(result.deduplicated[0].verifiedId,'verified-example');
   assert.equal(result.leadCandidates[0].id,'dated-lead');
   assert.equal(result.leadCandidates[0].kind,'archive-lead');
+  assert.equal(result.verified[0].aliases,undefined);
+});
+test('verified deduplication retains the lead URL and source evidence', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-shared',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://organizer.example.org/hack/',application:null,sources:[]}],
+    archiveLeads:[{id:'dated-source',title:'Fixture College Hacks',source_url:'https://directory.example.org/listing',notes:'',details:{directoryStart:'2027-02-01',organizerCandidate:'https://organizer.example.org/hack/'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.deduplicated[0], {
+    id:'dated-source',title:'Fixture College Hacks',url:'https://organizer.example.org/hack/',
+    source:'https://directory.example.org/listing',startsOn:'2027-02-01',verification:'lead',
+    verifiedId:'verified-shared',reason:'same canonical URL and start date',
+  });
+});
+test('a directory title for the same URL and date stays on the verified listing', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-example',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://official.example.org/hack/',application:null,sources:[]}],
+    archiveLeads:[
+      {id:'directory-title',title:'Fixture College Hacks',source_url:'https://directory.example.org/',notes:'',details:{directoryStart:'2027-02-01',organizerCandidate:'https://official.example.org/hack/'}},
+    ],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.verified[0].aliases,['Fixture College Hacks']);
+  const publicEvents = result.verified.map(({startsOn, ...event}) => event);
+  assert.deepEqual(publicEvents[0].aliases,['Fixture College Hacks']);
+  assert.equal('startsOn' in publicEvents[0],false);
+  assert.equal(result.leadCandidates.length,0);
+  assert.equal(result.counts.deduplicatedAgainstVerified,1);
+});
+test('same event-specific URL and date preserves a Localist title as a verified alias', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-localist',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/events/42',application:null,sources:[]}],
+    archiveLeads:[{id:'localist-alias',title:'Fixture College Hacks',source_url:'https://events.example.edu/events/42',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42',eventIdentity:true}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.verified[0].aliases,['Fixture College Hacks']);
+  assert.equal(result.leadCandidates.length,0);
+});
+test('nested shared event listings do not become event-specific by path depth', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-nested',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/student-life/events',application:null,sources:[]}],
+    archiveLeads:[{id:'nested-listing',title:'Fixture College Hacks',source_url:'https://events.example.edu/student-life/events',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/student-life/events'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified[0].aliases.length,0);
+  assert.equal(result.leadCandidates.length,1);
+});
+test('an exact title disambiguates verified events sharing an organizer and date', () => {
+  const result = combineDiscovery({
+    verified:[
+      {id:'verified-alpha',verification:'verified',name:'Alpha Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+      {id:'verified-beta',verification:'verified',name:'Beta Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+    ],
+    archiveLeads:[{id:'alpha-directory',title:'Alpha Hack',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/calendar'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.verified.map(event => event.aliases),[[],[]]);
+  assert.equal(result.leadCandidates.length,0);
+  assert.equal(result.deduplicated[0].verifiedId,'verified-alpha');
+});
+test('ambiguous organizer identity leaves a different title as a lead', () => {
+  const result = combineDiscovery({
+    verified:[
+      {id:'verified-alpha',verification:'verified',name:'Alpha Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+      {id:'verified-beta',verification:'verified',name:'Beta Hack',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/calendar',application:null,sources:[]},
+    ],
+    archiveLeads:[{id:'ambiguous-directory',title:'Gamma Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/calendar'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified.every(event => event.aliases.length === 0),true);
+  assert.equal(result.leadCandidates.length,1);
+});
+test('same-day events on a shared events listing remain separate', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-listing',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/events',application:null,sources:[]}],
+    archiveLeads:[{id:'listing-event',title:'Fixture College Hacks',source_url:'https://events.example.edu/events',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified[0].aliases.length,0);
+  assert.equal(result.leadCandidates.length,1);
+});
+test('alias overflow leaves an extra same-event title scoreable as a lead', () => {
+  const aliases = Array.from({length:25},(_,index) => `Prior Alias ${index}`);
+  const result = combineDiscovery({
+    verified:[{id:'verified-cap',verification:'verified',name:'Campus Weekend',aliases,startsOn:'2027-02-01',organizer:'https://events.example.edu/events/42',application:null,sources:[]}],
+    archiveLeads:[{id:'overflow-alias',title:'Overflow Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42',eventIdentity:true}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified[0].aliases.length,25);
+  assert.equal(result.leadCandidates.length,1);
+  assert.equal(result.leadCandidates[0].title,'Overflow Hacks');
+});
+test('a lead whose organizer is only the verified application URL remains scoreable', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-application',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://official.example.org/events/42',application:'https://apply.example.org/form/42',sources:[]}],
+    archiveLeads:[{id:'application-candidate',title:'Fixture College Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://apply.example.org/form/42'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.leadCandidates.length,1);
+  assert.equal(result.leadCandidates[0].url,'https://apply.example.org/form/42');
+});
+test('collapsed lead titles keep their own organizer and source URLs', () => {
+  const result = combineDiscovery({
+    verified:[],
+    archiveLeads:[
+      {id:'first-source',title:'Fixture College Hacks',source_url:'https://directory.example.org/listing',details:{startsOn:'2027-02-01',organizerCandidate:'https://first.example.org/events/1'}},
+      {id:'second-source',title:'Fixture College Hacks',source_url:'https://directory.example.org/listing',details:{startsOn:'2027-02-01',organizerCandidate:'https://second.example.org/events/2'}},
+    ],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.leadCandidates.length,1);
+  assert.deepEqual(result.leadCandidates[0].alsoFrom.map(({title,url,source}) => ({title,url,source})),[
+    {title:'Fixture College Hacks',url:'https://second.example.org/events/2',source:'https://directory.example.org/listing'},
+  ]);
 });
 test('same-day feed records with different titles remain distinct on a shared listing', () => {
   const result = combineDiscovery({

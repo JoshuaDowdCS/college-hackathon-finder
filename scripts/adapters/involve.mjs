@@ -187,6 +187,7 @@ export function makeInvolveSource(configuration, { fetchSource = fetchText } = {
             endsOn: end ? localDate(end) : null,
             location: data.location && !/^https?:\/\//i.test(data.location) ? data.location : null,
             organizerCandidate: sourceUrl,
+            eventIdentity: true,
           },
         });
       }

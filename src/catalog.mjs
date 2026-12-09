@@ -55,7 +55,7 @@ export async function editions(db, filters) {
     event: 'starts_on NULLS LAST',
   }[filters.sort];
   const evidenceColumns = filters.includeEvidence
-    ? ',organizer_url,application_url,sources'
+    ? ',organizer_url,application_url,sources,aliases'
     : '';
   const { rows } = await db.query(`
     WITH visible AS (SELECT *, ${statusSql} AS effective_status FROM catalog.editions)

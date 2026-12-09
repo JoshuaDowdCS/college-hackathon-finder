@@ -68,6 +68,7 @@ test('Involve checks campus identity and keeps event dates in the campus time zo
     endsOn: '2027-02-01',
     location: 'Student Union',
     organizerCandidate: `${portal}/event/example-hackathon`,
+    eventIdentity: true,
   });
 });
 
