@@ -35,14 +35,14 @@ export function scoreCoverage(expected, output, window) {
     throw new Error('The coverage benchmark must contain exactly 20 distinct schools.');
   }
 
-  const cliOutput = Array.isArray(output.events) && output.discovery && typeof output.more === 'boolean';
+  const cliOutput = Array.isArray(output?.events) && output.discovery && typeof output.more === 'boolean';
   const verifiedRows = cliOutput
     ? output.events.map(row => ({ ...row, startsOn: row.startsOn ?? row.dates?.split(' – ')[0] }))
-    : output.verified;
-  const windowResult = cliOutput ? output.discovery.window : output.window;
-  const leadRows = cliOutput ? output.discovery.leadCandidates : output.leadCandidates;
-  const deduplicatedRows = cliOutput ? output.discovery.deduplicated ?? [] : output.deduplicated ?? [];
-  if (output.query !== null || (cliOutput && (output.more !== false || output.discovery.more !== false)) ||
+    : null;
+  const windowResult = cliOutput ? output.discovery.window : null;
+  const leadRows = cliOutput ? output.discovery.leadCandidates : null;
+  const deduplicatedRows = cliOutput ? output.discovery.deduplicated ?? [] : [];
+  if (!cliOutput || output.query !== null || output.more !== false || output.discovery.more !== false ||
       windowResult?.from !== window.from || windowResult?.through !== window.through ||
       !Array.isArray(verifiedRows) || !Array.isArray(leadRows)) {
     throw new Error('Expected complete, unfiltered Finder results for the benchmark date window.');

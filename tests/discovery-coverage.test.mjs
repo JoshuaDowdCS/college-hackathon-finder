@@ -14,9 +14,24 @@ const verified = expected.map(({ event, urls }) => ({
   startsOn: window.from,
 }));
 
+function scoreFixture(rows, output) {
+  const cliOutput = output.events ? output : {
+    query: output.query,
+    more: false,
+    events: output.verified.map(({ startsOn, ...event }) => ({ ...event, dates: startsOn })),
+    discovery: {
+      window: output.window,
+      leadCandidates: output.leadCandidates,
+      deduplicated: output.deduplicated,
+      more: false,
+    },
+  };
+  return scoreCoverage(rows, cliOutput, window);
+}
+
 test('the holdout can match all 20 through independently returned rows', () => {
   const output = { query: null, window, verified, leadCandidates: [] };
-  const scores = scoreCoverage(expected, output, window);
+  const scores = scoreFixture(expected, output);
   assert.equal(scores.filter(row => row.status === 'verified').length, 20);
 });
 
@@ -40,7 +55,7 @@ test('one series counts once and unrelated organizers cannot satisfy a missing s
       { title: expected[6].event, url: expected[6].urls[0], startsOn: '2029-12-31' },
     ],
   };
-  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  const statuses = scoreFixture(expected, output).map(row => row.status);
   assert.deepEqual(statuses, ['verified', 'lead', ...Array(18).fill('missing')]);
 });
 
@@ -57,7 +72,7 @@ test('a collapsed directory alias can identify the series when its organizer URL
       alsoFrom: [{ title: `${expected[8].event} 2030`, source: expected[8].urls[0] }],
     }],
   };
-  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  const statuses = scoreFixture(expected, output).map(row => row.status);
   assert.equal(statuses[8], 'lead');
   assert.equal(statuses.filter(status => status === 'lead').length, 1);
 });
@@ -75,7 +90,7 @@ test('a collapsed alias cannot borrow the primary source URL for its title', () 
       alsoFrom: [{ title: expected[14].event, source: 'https://different.example.test/listing' }],
     }],
   };
-  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  const statuses = scoreFixture(expected, output).map(row => row.status);
   assert.equal(statuses[14], 'missing');
 });
 
@@ -96,7 +111,7 @@ test('a collapsed lead title matches its own organizer URL', () => {
       }],
     }],
   };
-  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  const statuses = scoreFixture(expected, output).map(row => row.status);
   assert.equal(statuses[15], 'lead');
 });
 
@@ -111,7 +126,7 @@ test('the organizer site root matches a deeper path on that same host', () => {
       { title: expected[11].event, url: 'https://events.example.test/hacks-11-other', startsOn: window.from },
     ],
   };
-  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  const statuses = scoreFixture(expected, output).map(row => row.status);
   assert.equal(statuses[9], 'lead');
   assert.equal(statuses[10], 'missing');
   assert.equal(statuses[11], 'missing');
@@ -127,7 +142,7 @@ test('a trailing hackathon word does not create a different series', () => {
       { title: 'Hackathon', url: expected[13].urls[0], startsOn: window.from },
     ],
   };
-  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  const statuses = scoreFixture(expected, output).map(row => row.status);
   assert.equal(statuses[12], 'lead');
   assert.equal(statuses[13], 'missing');
 });
@@ -152,7 +167,7 @@ test('a verified catalog alias identifies the series when its organizer URL matc
     ],
     leadCandidates: [],
   };
-  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  const statuses = scoreFixture(expected, output).map(row => row.status);
   assert.equal(statuses[8], 'verified');
   assert.equal(statuses[9], 'missing');
 });
@@ -208,6 +223,12 @@ test('the normal upcoming CLI result must be complete and unfiltered', () => {
   assert.throws(() => scoreCoverage(expected, { ...output, more: true }, window), /complete, unfiltered/);
   assert.throws(() => scoreCoverage(expected, { ...output, discovery: { ...output.discovery, more: true } }, window), /complete, unfiltered/);
   assert.throws(() => scoreCoverage(expected, { ...output, discovery: { window, leadCandidates: [] } }, window), /complete, unfiltered/);
+});
+
+test('legacy result shapes cannot prove completeness or absence of filters', () => {
+  const output = { query: null, window, verified, leadCandidates: [] };
+  assert.throws(() => scoreCoverage(expected, output, window), /complete, unfiltered/);
+  assert.throws(() => scoreCoverage(expected, { ...output, more: false }, window), /complete, unfiltered/);
 });
 
 test('a reduced fixture or targeted Finder output cannot pass', () => {
