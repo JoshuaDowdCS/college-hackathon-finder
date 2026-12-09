@@ -173,7 +173,7 @@ export function discoverCalendarPages(markup, homepage, { limit = maxCampusPages
   const page = new URL(publicUrl.parse(homepage));
   const base = baseHost(page.hostname);
   if (page.protocol !== 'https:' || !base) throw new Error('Invalid campus homepage');
-  const pages = new Set();
+  const pages = new Map();
   for (const { tag, label: anchorLabel } of anchorTags(markup, 512)) {
     const attrs = attributes(tag);
     const value = attrs.get('href');
@@ -185,13 +185,22 @@ export function discoverCalendarPages(markup, homepage, { limit = maxCampusPages
         !(host === base || host.endsWith(`.${base}`))) continue;
     const label = `${attrs.get('aria-label') ?? ''} ${attrs.get('title') ?? ''} ${anchorLabel.replace(/<[^>]*>/g, ' ')}`;
     const eventPath = /(?:^|[\/_-])(?:events?|calendars?|activities|happenings|student[-_]?life|campus[-_]?life)(?:[\/_\-.]|$)/i.test(target.pathname);
-    const eventLabel = /\b(?:events?|calendar|what(?:'|’)s on|happenings|activities|student life|campus life)\b/i.test(decodeHtml(label));
-    if (!eventPath && !eventLabel) continue;
+    const decodedLabel = decodeHtml(label);
+    const eventLabel = /\b(?:events?|calendar|what(?:'|’)s on|happenings|activities|student life|campus life)\b/i.test(decodedLabel);
+    const explicitHackathon = /\b(?:hack[\s_-]*(?:athons?|fests?|days?)|data[\s_-]*thons?)\b/i;
+    const namedHackathon = explicitHackathon.test(target.pathname) || explicitHackathon.test(decodedLabel);
+    if (!eventPath && !eventLabel && !namedHackathon) continue;
     target.search = '';
     target.hash = '';
-    if (target.href !== page.href) pages.add(target.href);
+    if (target.href === page.href) continue;
+    const priority = namedHackathon ? 0 : 1;
+    const existing = pages.get(target.href);
+    if (!existing || priority < existing.priority) {
+      pages.set(target.href, { url: target.href, priority, index: existing?.index ?? pages.size });
+    }
   }
-  return [...pages].slice(0, limit);
+  return [...pages.values()].sort((a, b) => a.priority - b.priority || a.index - b.index)
+    .slice(0, limit).map(candidate => candidate.url);
 }
 
 function unfold(text) {
