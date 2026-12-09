@@ -242,6 +242,19 @@ test('same-day feed records with different titles remain distinct on a shared li
   assert.equal(result.counts.distinctLeadCandidates,2);
   assert.deepEqual(result.leadCandidates.map(row => row.id),['feed-first','feed-second']);
 });
+test('directory rows with the same root organizer and date keep the second title as an alias', () => {
+  const result = combineDiscovery({
+    verified:[],
+    archiveLeads:[
+      {id:'hackathon-listings-first',title:'Alpha Hack',source_url:'https://directory.example.org/listings.json',details:{startsOn:'2027-04-01',organizerCandidate:'https://organizer.example.edu/'}},
+      {id:'collegiate-hackathons-second',title:'Beta Hack',source_url:'https://another-directory.example.org/events.json',details:{startsOn:'2027-04-01',organizerCandidate:'https://organizer.example.edu/'}},
+    ],
+    from:'2027-01-01',through:'2027-12-31',
+  });
+  assert.equal(result.counts.distinctLeadCandidates,1);
+  assert.equal(result.leadCandidates[0].title,'Alpha Hack');
+  assert.deepEqual(result.leadCandidates[0].alsoFrom.map(({title}) => title),['Beta Hack']);
+});
 test('publication accepts only public fields, official claims and HTTPS URLs', () => {
   const record = fixtureEdition();
   assert.ok(editionModel.safeParse(record).success);
