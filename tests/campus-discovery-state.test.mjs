@@ -317,8 +317,11 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         ON CONFLICT(id) DO NOTHING`, [campusIds]);
       await db.query(`INSERT INTO research.livewhale_progress(campus_id,version,progress)
         SELECT id,1,'{"complete":true}'::jsonb FROM unnest($1::text[]) AS id`, [campusIds]);
-      await db.query(`INSERT INTO research.source_health (id,last_attempt,error) VALUES ($1,now()-interval '1 hour','unsupported')`,
-        [searchIds[0]]);
+      await db.query(`INSERT INTO research.source_health(id,last_attempt,error)
+        SELECT 'websearch-' || id,now()-interval '1 hour','attempt reserved'
+        FROM unnest($1::text[]) AS id`,[pilotIds]);
+      await db.query(`INSERT INTO research.brave_search_pilot(singleton,campus_ids,started_at)
+        VALUES (TRUE,$1,now()-interval '2 hours')`,[pilotIds]);
       const runRefresh = async (expectedCampus, budget = '10', check = () => {}) => {
         const { stdout, stderr } = await run(process.execPath, ['--input-type=module', '--eval', `
         import assert from 'node:assert/strict';
@@ -366,14 +369,13 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
       assert.deepEqual(await runRefresh('', '0', report => assert.equal(report.status,'disabled')), []);
       const { rows:[rotated] } = await db.query('SELECT campus_ids FROM research.campus_discovery_state WHERE id=$1',[cohortId]);
       assert.notDeepEqual(rotated.campus_ids,active,'disabled Brave must not block normal feed rotation');
-      assert.equal((await db.query('SELECT 1 FROM research.brave_search_pilot')).rowCount,0);
+      const { rows:[pilotWhileDisabled] } = await db.query('SELECT campus_ids,completed_at FROM research.brave_search_pilot');
+      assert.deepEqual(pilotWhileDisabled,{ campus_ids:pilotIds, completed_at:null },'disabled refresh preserves the seeded pilot');
+      await db.query(`UPDATE research.source_health SET last_success=now()-interval '1 hour',error=NULL
+        WHERE id=ANY($1::text[])`,[alreadyChecked.map(id => `websearch-${id}`)]);
+      await db.query('DELETE FROM research.source_health WHERE id=ANY($1::text[])',[searchIds.slice(1,4)]);
       await db.query(`UPDATE research.campus_discovery_state
         SET campus_ids=$1, started_at=now()-interval '2 hours' WHERE id=$2`,[active,cohortId]);
-      await db.query(`INSERT INTO research.brave_search_pilot(singleton,campus_ids,started_at)
-        VALUES (TRUE,$1,now()-interval '2 hours')`,[pilotIds]);
-      await db.query(`INSERT INTO research.source_health(id,last_attempt,last_success)
-        SELECT 'websearch-' || id,now()-interval '1 hour',now()-interval '1 hour'
-        FROM unnest($1::text[]) AS id`,[alreadyChecked]);
       assert.deepEqual(await runRefresh(pending),
         [{ source: searchIds[1], status: 'ok', leads: 1, withdrawn: 0 }]);
       const { rows: deferredAttempts } = await db.query(
@@ -401,10 +403,13 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
       assert.deepEqual(pilotDuringExhaustion,{ campus_ids:pilotIds, completed_at:null });
       assert.deepEqual(await runRefresh(deferred),
         [{ source: searchIds[2], status: 'ok', leads: 1, withdrawn: 0 }]);
-      assert.deepEqual(await runRefresh('', '0'), []);
-      assert.equal((await db.query('SELECT 1 FROM research.source_health WHERE id=$1',[searchIds[3]])).rowCount,0);
+      assert.deepEqual(await runRefresh('', '0'),
+        [{ source: searchIds[3], status: 'unsupported', leads: 0 }]);
+      const { rows:[disabledHealth] } = await db.query('SELECT error FROM research.source_health WHERE id=$1',[searchIds[3]]);
+      assert.equal(disabledHealth.error,'unsupported');
       assert.deepEqual(await runRefresh(disabled),
         [{ source: searchIds[3], status: 'ok', leads: 1, withdrawn: 0 }], 're-enabled search prioritizes unattempted campuses');
+      await db.query(`UPDATE research.source_health SET error='unsupported' WHERE id=$1`,[searchIds[0]]);
       assert.deepEqual(await runRefresh(first, '10', report => {
         assert.equal(report.status,'complete');
         assert.ok(report.completedAt);
