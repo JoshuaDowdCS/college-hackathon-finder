@@ -213,6 +213,26 @@ test('campus sources retain the inclusive UTC rolling year while excluding dates
   assert.deepEqual(result.leads.map(lead => lead.details.startsOn).sort(), ['2027-03-01', '2029-03-01']);
 });
 
+test('campus source clamps leap-day anniversaries at both inclusive UTC boundaries', async () => {
+  const events = [
+    ['before-lower', '20270227', 'Before Leap Window Hackathon'],
+    ['lower', '20270228', 'Lower Leap Boundary Hackathon'],
+    ['upper', '20290228', 'Upper Leap Boundary Hackathon'],
+    ['after-upper', '20290301', 'After Leap Window Hackathon'],
+  ].map(([uid, date, title]) => `BEGIN:VEVENT\nUID:${uid}\nDTSTART;VALUE=DATE:${date}\nSUMMARY:${title}\nEND:VEVENT`).join('\n');
+  const source = makeCampusIcsSource(config, {
+    fetchPage: async () => '<a href="https://www.fixture.edu/events/leap.ics">iCal</a>',
+    fetchFeed: async () => calendar(events),
+  });
+
+  const result = await source.fetchLeads(new Date('2028-02-29T12:00:00Z'));
+
+  assert.deepEqual(result.leads.map(lead => [lead.title, lead.details.startsOn]).sort(), [
+    ['Lower Leap Boundary Hackathon', '2027-02-28'],
+    ['Upper Leap Boundary Hackathon', '2029-02-28'],
+  ]);
+});
+
 test('campus syndication discovery requires RSS or Atom evidence for XML links', () => {
   const markup = `<a href="/academics/data.xml">Event feed</a>
     <a href="/feeds/weekly.xml">Atom feed</a>
