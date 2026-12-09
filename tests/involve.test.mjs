@@ -111,6 +111,7 @@ test('Involve descriptions qualify generic event titles from bounded visible eve
       return JSON.stringify(url.endsWith('/app/campus') ? sampleCampus : [
         event({ eventName: 'Spring Innovation Challenge', description: '<p>Join student teams for a 24-hour hackathon competition. Register to build projects and win prizes.</p>' }),
         event({ eventNoSqlId: 'a76d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Annual Student Build Day', description: '<p>Our hackathon, now in its fifth year, welcomes student teams to build projects.</p>' }),
+        event({ eventNoSqlId: 'a86d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Spring Technology Week', description: '<p>The hackathon is scheduled for April 5, and registration opens next week.</p>' }),
         event({ eventNoSqlId: 'f16d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Weekend Build Meetup', description: '<p>Join our hackathon and build projects this weekend.</p>' }),
         event({ eventNoSqlId: 'f26d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Student Project Competition', description: '<p>Students compete in hackathons and build projects.</p>' }),
         event({ eventNoSqlId: 'd16d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus History Talk', description: '<p>Our speaker once competed in a hackathon before beginning this unrelated lecture series.</p>' }),
@@ -133,6 +134,7 @@ test('Involve descriptions qualify generic event titles from bounded visible eve
   assert.deepEqual(result.leads.map(lead => lead.title), [
     'Spring Innovation Challenge',
     'Annual Student Build Day',
+    'Spring Technology Week',
     'Weekend Build Meetup',
     'Student Project Competition',
     'Hackathon for Students',
