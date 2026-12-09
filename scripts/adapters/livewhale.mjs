@@ -148,7 +148,7 @@ export function makeLiveWhaleSource(campus, {
     allowEmpty: true,
     progress,
     setProgress(value) { currentProgress = value; },
-    async fetchLeads(now = new Date()) {
+    async fetchLeads(now = new Date(), { paceRequest: requestPacer = paceRequest } = {}) {
       let today;
       try { today = new Intl.DateTimeFormat('en-CA', { timeZone: campus.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now); }
       catch { throw new Error('Invalid LiveWhale campus time zone'); }
@@ -163,7 +163,7 @@ export function makeLiveWhaleSource(campus, {
         : { start: stateProgress.today, end: stateProgress.rangeEnd };
       let body;
       try {
-        body = await paceRequest(() => fetchSource(requestUrl(endpoint, term, range, stateProgress.page), { timeoutMs: 5000 }));
+        body = await requestPacer(() => fetchSource(requestUrl(endpoint, term, range, stateProgress.page), { timeoutMs: 5000 }));
       } catch (error) {
         const message = String(error?.message ?? error);
         if (!stateProgress.supported && stateProgress.termIndex === 0 && stateProgress.page === 1 && /^HTTP (?:401|403|404|405)$/.test(message)) {

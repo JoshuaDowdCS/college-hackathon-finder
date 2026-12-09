@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { database, transaction } from './db.mjs';
+import { database } from './db.mjs';
 import { fetchMlh, sourceId, sourceUrl } from './adapters/mlh.mjs';
 import { fetchMlhSchedule, mlhScheduleSourceId, mlhScheduleUrl } from './adapters/mlh-schedule.mjs';
 import { hackHqSource } from './adapters/hackhq.mjs';
@@ -15,7 +14,7 @@ import { braveCampusSourceId, makeBraveCampusSearchSource } from './adapters/bra
 import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot, reserveBraveAttempt } from './brave-search-policy.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
 import { planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
-import { maskIncompleteLiveWhaleHealth, selectLiveWhaleRequestBatch } from './livewhale-state.mjs';
+import { launchPacedLiveWhaleRequest, maskIncompleteLiveWhaleHealth, reserveLiveWhaleCampus, selectLiveWhaleRequestBatch } from './livewhale-state.mjs';
 import { interleaveSourceFamilies, refreshSources } from './discovery-refresh.mjs';
 
 const campusCalendars = [
@@ -199,33 +198,19 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     source.campusId = campus.campusId;
     source.campusName = campus.campusName;
     if (source.url) {
+      source.launchPacedRequest = (db, request) => launchPacedLiveWhaleRequest(db, request,
+        { intervalMs: liveWhaleRequestIntervalMs });
       source.reserveAttempt = async (db, requestedAt) => {
-        const token = randomUUID();
-        return transaction(db, async () => {
-          const localToday = new Intl.DateTimeFormat('en-CA', { timeZone: campus.timeZone,
-            year: 'numeric', month: '2-digit', day: '2-digit' }).format(requestedAt);
-          const initial = initialLiveWhaleProgress(localToday);
-          await db.query(`INSERT INTO research.livewhale_progress(campus_id,version,progress)
-            VALUES ($1,0,$2::jsonb) ON CONFLICT(campus_id) DO NOTHING`, [campus.campusId, JSON.stringify(initial)]);
-          const { rows: [stored] } = await db.query(`SELECT version,progress,reservation_token,reserved_at,
-              reserved_at > clock_timestamp() - interval '10 minutes' AS reservation_active
-            FROM research.livewhale_progress WHERE campus_id=$1 FOR UPDATE`, [campus.campusId]);
-          if (stored.reservation_token && stored.reservation_active) return null;
-
-          const { rows: [rate] } = await db.query(`SELECT GREATEST(0, $1::integer -
-              (EXTRACT(EPOCH FROM (clock_timestamp()-last_started_at))*1000)::integer) AS wait_ms
-            FROM research.livewhale_rate_limit WHERE singleton=true FOR UPDATE`, [liveWhaleRequestIntervalMs]);
-          if (!rate) throw new Error('LiveWhale request limiter is not initialized');
-          const waitMs = Number(rate.wait_ms);
-          if (waitMs > 0) await db.query('SELECT pg_sleep($1::double precision)', [waitMs / 1000]);
-          const { rows: [clock] } = await db.query('SELECT clock_timestamp() AS started_at');
-          await db.query('UPDATE research.livewhale_rate_limit SET last_started_at=$1 WHERE singleton=true', [clock.started_at]);
-          await db.query(`UPDATE research.livewhale_progress SET reservation_token=$2::uuid,reserved_at=$3,updated_at=$3
-            WHERE campus_id=$1`, [campus.campusId, token, clock.started_at]);
-          source.setProgress({ version: stored.version, progress: stored.progress });
-          source.liveWhaleReservationToken = token;
-          return new Date(clock.started_at);
+        const localToday = new Intl.DateTimeFormat('en-CA', { timeZone: campus.timeZone,
+          year: 'numeric', month: '2-digit', day: '2-digit' }).format(requestedAt);
+        const lease = await reserveLiveWhaleCampus(db, {
+          campusId: campus.campusId,
+          initialProgress: initialLiveWhaleProgress(localToday),
         });
+        if (!lease) return null;
+        source.setProgress({ version: lease.version, progress: lease.progress });
+        source.liveWhaleReservationToken = lease.token;
+        return lease.reservedAt;
       };
     }
     return source;

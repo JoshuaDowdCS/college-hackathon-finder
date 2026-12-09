@@ -13,9 +13,9 @@ export function interleaveSourceFamilies(families) {
   return result;
 }
 
-async function fetchSource(source, attemptedAt) {
+async function fetchSource(source, attemptedAt, paceRequest) {
   try {
-    const data = await source.fetchLeads();
+    const data = paceRequest ? await source.fetchLeads(attemptedAt, { paceRequest }) : await source.fetchLeads();
     if (data && !Array.isArray(data) && data.unsupported === true) {
       return { source, attemptedAt, status: 'unsupported', error: 'unsupported', liveWhaleProgress: data.liveWhaleProgress };
     }
@@ -43,7 +43,7 @@ async function fetchSource(source, attemptedAt) {
   }
 }
 
-async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, legacyWithdrawals, liveWhaleProgress, error, status = 'ok' }) {
+export async function recordSource(db, { source, attemptedAt, leads, withdrawnIds, legacyWithdrawals, liveWhaleProgress, error, status = 'ok' }) {
   const sourceStatus = error === 'unsupported' ? 'unsupported' : error ? 'failed' : status;
   return transaction(db, async () => {
     const checkpoint = liveWhaleProgress;
@@ -165,7 +165,11 @@ export async function refreshSources(db, sources) {
             continue;
           }
         }
-        const result = await fetchSource(source, attemptedAt);
+        const paceRequest = source.launchPacedRequest ? async request => {
+          const { responsePromise } = await serializeWrite(() => source.launchPacedRequest(db, request));
+          return responsePromise;
+        } : null;
+        const result = await fetchSource(source, attemptedAt, paceRequest);
         if (fatal) return;
         await save({ ...result, index });
       } catch (error) {
