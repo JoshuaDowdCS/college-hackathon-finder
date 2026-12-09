@@ -69,7 +69,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
     for (const link of [event.organizer ?? event.organizer_url,event.application ?? event.application_url,...(event.sources ?? []).map(item => item.url)]) {
       for (const preserveFragment of [false, true]) {
         const key = eventKey(link,event.startsOn,preserveFragment);
-        if (key) confirmedEvents.set(key,{id:event.id,name:event.name});
+        if (key) confirmedEvents.set(key,event);
       }
     }
   }
@@ -88,6 +88,12 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
         .find(event => event && titleKey(event.name) === titleKey(candidate.title));
     const verifiedId = verified?.id;
     if (verifiedId) {
+      const title = typeof candidate.title === 'string' ? candidate.title.trim() : '';
+      const aliases = Array.isArray(verified.aliases) ? verified.aliases : [];
+      if (title && titleKey(title) !== titleKey(verified.name) && aliases.length < 8 &&
+          !aliases.some(alias => titleKey(alias) === titleKey(title))) {
+        verified.aliases = [...aliases, title];
+      }
       deduplicatedAgainstVerified++;
       duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',verifiedId,reason:'same canonical URL and start date'});
       continue;

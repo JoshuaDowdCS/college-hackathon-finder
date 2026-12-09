@@ -53,9 +53,11 @@ const { result, today } = await readOnly(connectionString, async db => {
     : null;
   return { result, today };
 });
-const events = result.rows.map(row => ({
+const verifiedEvents = result.rows.map(row => ({
   id:row.id,
   name:row.name,
+  aliases:Array.isArray(row.aliases)?row.aliases:[],
+  startsOn:row.starts_on,
   campus:row.campus,
   location:[row.city,row.state].filter(Boolean).join(', '),
   dates:[row.starts_on,row.ends_on].filter(Boolean).join(' – '),
@@ -65,16 +67,18 @@ const events = result.rows.map(row => ({
   application:row.application_url,
   sources:row.sources.map(source => ({label:source.label,url:source.url,claims:source.claims})),
 }));
-const output = { more:result.more, events };
+const publicEvents = verifiedEvents.map(({startsOn, ...event}) => event);
+const output = { query:filters.q || null, more:result.more, events:publicEvents };
 
 if (includeLeads) {
   const archive = await readOnly(process.env.RESEARCH_DATABASE_URL, db => allUpcomingAutoDiscoveredLeads(db,filters.q));
   const { verified, ...discovery } = combineDiscovery({
-    verified: events.map((event,index) => ({ ...event, startsOn:result.rows[index].starts_on })),
+    verified: verifiedEvents,
     archiveLeads: archive.rows,
     from: filters.from || today,
     through: filters.to || null,
   });
+  output.events = verified.map(({startsOn, ...event}) => event);
   output.discovery = { ...discovery, more:archive.more };
 }
 console.log(JSON.stringify(output,null,2));

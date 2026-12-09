@@ -30,7 +30,7 @@ test('upcoming catalog query uses shared status logic and only selects verified 
   assert.match(sql,/starts_on >= current_date/);
   assert.match(sql,/verification=\$1/);
   assert.match(sql,/effective_status/);
-  assert.match(sql,/deadline_at,time_zone,organizer_url,application_url,sources/);
+  assert.match(sql,/deadline_at,time_zone,organizer_url,application_url,sources,aliases/);
   assert.ok(bindings.includes('verified'));
 });
 test('explicit CLI dates must be valid and ordered', () => {
@@ -115,6 +115,22 @@ test('discovery results scope dated leads, label undated leads and deduplicate e
   assert.equal(result.deduplicated[0].verifiedId,'verified-example');
   assert.equal(result.leadCandidates[0].id,'dated-lead');
   assert.equal(result.leadCandidates[0].kind,'archive-lead');
+  assert.equal(result.verified[0].aliases,undefined);
+});
+test('a directory title for the same URL and date stays on the verified listing', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-example',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://official.example.org/hack/',application:null,sources:[]}],
+    archiveLeads:[
+      {id:'directory-title',title:'Fixture College Hacks',source_url:'https://directory.example.org/',notes:'',details:{directoryStart:'2027-02-01',organizerCandidate:'https://official.example.org/hack/'}},
+    ],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.verified[0].aliases,['Fixture College Hacks']);
+  const publicEvents = result.verified.map(({startsOn, ...event}) => event);
+  assert.deepEqual(publicEvents[0].aliases,['Fixture College Hacks']);
+  assert.equal('startsOn' in publicEvents[0],false);
+  assert.equal(result.leadCandidates.length,0);
+  assert.equal(result.counts.deduplicatedAgainstVerified,1);
 });
 test('same-day feed records with different titles remain distinct on a shared listing', () => {
   const result = combineDiscovery({
