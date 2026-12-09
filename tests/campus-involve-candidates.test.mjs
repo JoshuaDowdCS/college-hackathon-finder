@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { campusInvolveBatchSize, campusLocalistOrigins, countCampusInvolveCandidates, listCampusInvolveCandidates, selectCampusCalendarRetries, selectCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
+import { campusCalendarAttemptIsCoolingDown, campusCalendarRetryDelayMs, campusInvolveBatchSize, campusLocalistOrigins, countCampusInvolveCandidates, listCampusInvolveCandidates, selectCampusCalendarRetries, selectCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
 
 function campus(id, overrides = {}) {
   return { id, name: `College ${id}`, state: 'CA', institution_type: 'two-year', homepage: `https://college${id}.edu/`, ...overrides };
@@ -90,4 +90,43 @@ test('calendar retry selection supports multiple provider hosts per campus', () 
     now, sourceIdFor: campus => campus.sourceId,
   });
   assert.deepEqual(selected.map(row => row.variant), ['root', 'events']);
+});
+
+test('transient calendar failures use capped exponential retry delays', () => {
+  const now = new Date('2027-01-11T00:00:00Z');
+  const campus = { campusId: '100001' };
+  const failedAt = new Date(now.getTime() - 39 * 60 * 60 * 1000);
+  const health = new Map([['tribe-100001', {
+    last_attempt: failedAt, last_success: null, consecutive_failures: 2, error: 'HTTP 503',
+  }]]);
+
+  assert.equal(campusCalendarRetryDelayMs({ consecutive_failures: 1 }), 20 * 60 * 60 * 1000);
+  assert.equal(campusCalendarRetryDelayMs({ consecutive_failures: 2 }), 40 * 60 * 60 * 1000);
+  assert.equal(campusCalendarRetryDelayMs({ consecutive_failures: 99 }), 7 * 24 * 60 * 60 * 1000);
+  assert.equal(campusCalendarAttemptIsCoolingDown(health.get('tribe-100001'), now), true);
+  assert.deepEqual(selectCampusCalendarRetries([campus], health, 'tribe', { now }), []);
+
+  const retryAt = new Date(failedAt.getTime() + campusCalendarRetryDelayMs(health.get('tribe-100001')));
+  assert.equal(campusCalendarAttemptIsCoolingDown(health.get('tribe-100001'), retryAt), false);
+  assert.deepEqual(selectCampusCalendarRetries([campus], health, 'tribe', { now: retryAt }), [campus]);
+});
+
+test('calendar cooldown keeps cohort attempts and confirmed retries on one schedule', () => {
+  const now = new Date('2027-01-11T00:00:00Z');
+  const cooldown = { last_attempt: new Date(now.getTime() - 48 * 60 * 60 * 1000),
+    last_success: null, consecutive_failures: 3, error: 'network timeout' };
+  const due = { last_attempt: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000),
+    last_success: null, consecutive_failures: 3, error: 'network timeout' };
+  assert.equal(campusCalendarAttemptIsCoolingDown(cooldown, now), true);
+  assert.equal(campusCalendarAttemptIsCoolingDown(due, now), false);
+});
+
+test('unsupported calendar sources retain their seven-day retry policy', () => {
+  const now = new Date('2027-01-11T00:00:00Z');
+  const previouslySupported = { last_attempt: new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000),
+    last_success: new Date(now.getTime() - 8 * 24 * 60 * 60 * 1000), consecutive_failures: 0, error: 'unsupported' };
+  const unsupportedRetryAt = new Date(previouslySupported.last_attempt.getTime() + 7 * 24 * 60 * 60 * 1000);
+  assert.equal(campusCalendarAttemptIsCoolingDown(previouslySupported, now), true);
+  assert.equal(campusCalendarAttemptIsCoolingDown(previouslySupported, unsupportedRetryAt), false);
+  assert.equal(campusCalendarAttemptIsCoolingDown({ ...previouslySupported, last_success: null }, now), false);
 });
