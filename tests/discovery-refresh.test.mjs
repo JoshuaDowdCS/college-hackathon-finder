@@ -231,6 +231,50 @@ test('discovery refresh saves successful sources, tracks failures and preserves 
   });
 });
 
+test('a failed refresh preserves the same source lead payload, timestamp, and provenance', { skip: !connection }, async () => {
+  await database(connection, async db => {
+    const sourceId = `same-source-failure-${randomUUID().replaceAll('-', '')}`;
+    const leadId = `${sourceId}-lead`;
+    const source = {
+      id: sourceId,
+      url: 'https://same-source.fixture.test/calendar',
+      campusId: 'same-source-fixture-campus',
+      campusName: 'Same Source Fixture College',
+      fetchLeads: async () => [{
+        id: leadId,
+        title: 'Same Source Fixture Hackathon',
+        state: 'CA',
+        sourceUrl: 'https://same-source.fixture.test/event',
+        notes: 'Synthetic same-source failure preservation fixture.',
+        details: { startsOn: '2027-06-01', organizerCandidate: 'https://same-source.fixture.test/' },
+      }],
+    };
+    try {
+      assert.equal((await refreshSources(db, [source])).status, 'ok');
+      const before = (await db.query('SELECT * FROM research.records WHERE id=$1', [leadId])).rows[0];
+      assert.ok(before);
+      assert.equal(before.status, 'unresolved');
+      assert.equal(before.discovery_source_id, sourceId);
+
+      const failed = await refreshSources(db, [{
+        ...source,
+        fetchLeads: async () => { throw new Error('Synthetic network timeout'); },
+      }]);
+      assert.equal(failed.status, 'failed');
+      assert.deepEqual(failed.sources.map(item => item.status), ['failed']);
+      assert.deepEqual((await db.query('SELECT * FROM research.records WHERE id=$1', [leadId])).rows[0], before);
+
+      const health = (await db.query(
+        'SELECT consecutive_failures,error FROM research.source_health WHERE id=$1', [sourceId],
+      )).rows[0];
+      assert.deepEqual(health, { consecutive_failures: 1, error: 'Synthetic network timeout' });
+    } finally {
+      await db.query('DELETE FROM research.records WHERE id=$1', [leadId]);
+      await db.query('DELETE FROM research.source_health WHERE id=$1', [sourceId]);
+    }
+  });
+});
+
 test('discovery commits a finished source while another source is still fetching', { skip: !connection }, async () => {
   await database(connection, async db => {
     let finishSlow;
