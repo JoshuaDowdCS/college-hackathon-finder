@@ -122,7 +122,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
       if (sameTitle || aliases.length < aliasLimit) {
         if (title && !sameTitle) verified.aliases = [...aliases, title];
         deduplicatedAgainstVerified++;
-        duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',verifiedId,reason:'same canonical URL and start date'});
+        duplicates.push({id:candidate.id,title:candidate.title,url:candidate.url,source:candidate.source,startsOn:candidate.startsOn,verification:'lead',verifiedId,reason:'same canonical URL and start date'});
         continue;
       }
       // Keep an overflow title as a scoreable lead instead of losing its identity.

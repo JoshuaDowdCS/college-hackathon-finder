@@ -117,6 +117,18 @@ test('discovery results scope dated leads, label undated leads and deduplicate e
   assert.equal(result.leadCandidates[0].kind,'archive-lead');
   assert.equal(result.verified[0].aliases,undefined);
 });
+test('verified deduplication retains the lead URL and source evidence', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-shared',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://organizer.example.org/hack/',application:null,sources:[]}],
+    archiveLeads:[{id:'dated-source',title:'Fixture College Hacks',source_url:'https://directory.example.org/listing',notes:'',details:{directoryStart:'2027-02-01',organizerCandidate:'https://organizer.example.org/hack/'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.deduplicated[0], {
+    id:'dated-source',title:'Fixture College Hacks',url:'https://organizer.example.org/hack/',
+    source:'https://directory.example.org/listing',startsOn:'2027-02-01',verification:'lead',
+    verifiedId:'verified-shared',reason:'same canonical URL and start date',
+  });
+});
 test('a directory title for the same URL and date stays on the verified listing', () => {
   const result = combineDiscovery({
     verified:[{id:'verified-example',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://official.example.org/hack/',application:null,sources:[]}],

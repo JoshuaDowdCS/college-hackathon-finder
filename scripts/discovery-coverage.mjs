@@ -41,6 +41,7 @@ export function scoreCoverage(expected, output, window) {
     : output.verified;
   const windowResult = cliOutput ? output.discovery.window : output.window;
   const leadRows = cliOutput ? output.discovery.leadCandidates : output.leadCandidates;
+  const deduplicatedRows = cliOutput ? output.discovery.deduplicated ?? [] : output.deduplicated ?? [];
   if (output.query !== null || (cliOutput && (output.more !== false || output.discovery.more !== false)) ||
       windowResult?.from !== window.from || windowResult?.through !== window.through ||
       !Array.isArray(verifiedRows) || !Array.isArray(leadRows)) {
@@ -62,10 +63,14 @@ export function scoreCoverage(expected, output, window) {
     const verifiedLinks = row => [row.organizer, ...(row.sources ?? []).map(source => source.url)];
     const verified = verifiedRows.some(row => inWindow(row.startsOn, window) &&
       [row.name, ...(row.aliases ?? [])].some(title => matches(title, verifiedLinks(row))));
-    const lead = !verified && leadRows.some(row => inWindow(row.startsOn, window) && (
-      matches(row.title, [row.url, row.source]) ||
-      (row.alsoFrom ?? []).some(extra => matches(extra.title, [extra.url, extra.source]))
-    ));
+    const lead = !verified && (
+      leadRows.some(row => inWindow(row.startsOn, window) && (
+        matches(row.title, [row.url, row.source]) ||
+        (row.alsoFrom ?? []).some(extra => matches(extra.title, [extra.url, extra.source]))
+      )) ||
+      deduplicatedRows.some(row => row.verifiedId && row.verification === 'lead' &&
+        inWindow(row.startsOn, window) && matches(row.title, [row.url, row.source]))
+    );
     return { school, event, status: verified ? 'verified' : lead ? 'lead' : 'missing' };
   });
 }

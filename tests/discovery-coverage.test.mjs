@@ -168,6 +168,35 @@ test('the normal upcoming CLI result shape can be scored when complete and unfil
   assert.equal(scores.filter(row => row.status === 'verified').length, 20);
 });
 
+test('a verified duplicate with a separate matching source still counts as a lead', () => {
+  const output = {
+    query: null,
+    more: false,
+    events: [{
+      name: 'Campus Weekend',
+      aliases: [`${expected[16].event} 2030`],
+      organizer: 'https://organizer.example.test/hack',
+      sources: [],
+      dates: window.from,
+    }],
+    discovery: {
+      window,
+      leadCandidates: [],
+      deduplicated: [{
+        title: `${expected[16].event} 2030`,
+        url: 'https://organizer.example.test/hack',
+        source: expected[16].urls[0],
+        startsOn: window.from,
+        verification: 'lead',
+        verifiedId: 'verified-row',
+      }],
+      more: false,
+    },
+  };
+  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  assert.equal(statuses[16], 'lead');
+});
+
 test('the normal upcoming CLI result must be complete and unfiltered', () => {
   const output = {
     query: null,
