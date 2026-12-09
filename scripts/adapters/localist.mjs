@@ -18,6 +18,7 @@ const searchResult = z.object({
     next_page: z.int().positive().nullable().optional(),
     size: z.int().nonnegative().optional(),
     total: z.int().nonnegative().optional(),
+    total_items: z.int().nonnegative().optional(),
   }).superRefine((page, context) => {
     const legacyPagination = page.next_page !== undefined;
     const documentedPagination = page.total !== undefined;
@@ -58,6 +59,10 @@ const movedEvent = /^\[?(?:canceled|cancelled|postponed)\b/i;
 const withdrawnStatuses = ['canceled', 'cancelled', 'postponed'];
 const soldOutStatus = /^sold[\s_-]*out$/i;
 const soldOutTitle = /^\[?sold out\b/i;
+
+function subtractDays(value, days) {
+  return new Date(Date.parse(`${value}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+}
 
 function occurrenceDate(value, allDay, calendarDate) {
   if (day.safeParse(value).success || allDay || !value.endsWith('Z')) return value.slice(0, 10);
@@ -159,7 +164,8 @@ export function parseLocalistPage(markup, source, range) {
   return {
     current: result.page.current,
     nextPage: result.page.next_page,
-    total: result.page.total,
+    totalPages: result.page.total,
+    totalItems: result.page.total_items,
     eventCount: result.events.length,
     leads: leads.filter(lead => !withdrawnIds.has(lead.id)),
     withdrawnIds: [...withdrawnIds],
@@ -194,10 +200,13 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
       const end = new Date(Date.parse(`${start}T00:00:00Z`) + lookaheadDays * 86_400_000)
         .toISOString().slice(0, 10);
       const range = { start, end };
+      const previousStart = subtractDays(start, lookaheadDays);
+      const previousRange = { start: previousStart, end: start };
       const leads = new Map();
       const withdrawnIds = new Set();
-      const queries = terms.map(search => ({ search, page: 1, eventsSeen: 0, expectedTotal: undefined }));
+      const queries = terms.map(search => ({ search, page: 1, eventsSeen: 0, expectedItems: undefined, expectedPages: undefined }));
       let pagesFetched = 0;
+      let previousYearError;
 
       searchTermsLoop: for (const [queryIndex, query] of queries.entries()) {
         const queryLeads = new Map();
@@ -229,15 +238,21 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
               (response.nextPage !== undefined && response.nextPage !== null && response.nextPage !== query.page + 1)) {
             throw new Error('Unexpected Localist pagination');
           }
-          if (response.total !== undefined) {
-            if (query.expectedTotal !== undefined && response.total !== query.expectedTotal) {
+          if (response.totalItems !== undefined) {
+            if (query.expectedItems !== undefined && response.totalItems !== query.expectedItems) {
+              throw new Error('Inconsistent Localist event count');
+            }
+            query.expectedItems = response.totalItems;
+          }
+          if (response.totalPages !== undefined) {
+            if (query.expectedPages !== undefined && response.totalPages !== query.expectedPages) {
               throw new Error('Inconsistent Localist pagination total');
             }
-            query.expectedTotal = response.total;
+            query.expectedPages = response.totalPages;
           }
           query.eventsSeen += response.eventCount;
-          if (query.expectedTotal !== undefined && query.eventsSeen > query.expectedTotal) {
-            throw new Error('Inconsistent Localist pagination total');
+          if (query.expectedItems !== undefined && query.eventsSeen > query.expectedItems) {
+            throw new Error('Inconsistent Localist event count');
           }
           for (const lead of response.leads) {
             if (!queryLeads.has(lead.id)) queryLeads.set(lead.id, lead);
@@ -245,10 +260,13 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
           for (const id of response.withdrawnIds) queryWithdrawnIds.add(id);
           const hasNextPage = response.nextPage !== undefined
             ? response.nextPage !== null
-            : query.expectedTotal !== undefined && query.eventsSeen < query.expectedTotal;
-          if (response.nextPage !== undefined && query.expectedTotal !== undefined &&
-              hasNextPage !== (query.eventsSeen < query.expectedTotal)) {
+            : query.expectedPages !== undefined && query.page < query.expectedPages;
+          if (response.nextPage !== undefined && query.expectedPages !== undefined &&
+              hasNextPage !== (query.page < query.expectedPages)) {
             throw new Error('Unexpected Localist pagination');
+          }
+          if (!hasNextPage && query.expectedItems !== undefined && query.eventsSeen !== query.expectedItems) {
+            throw new Error('Inconsistent Localist event count');
           }
           if (hasNextPage) {
             query.page += 1;
@@ -256,11 +274,36 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
             break;
           }
         }
+        if (queryIndex === 0 && pagesFetched < maxPages) {
+          const request = new URL(url);
+          request.search = new URLSearchParams({
+            search: query.search, start: previousRange.start, end: previousRange.end,
+            distinct: 'true', all_custom_fields: 'true', pp: String(pageSize), page: '1',
+          });
+          pagesFetched += 1;
+          try {
+            const response = parseLocalistPage(await fetchSource(request.href), source, previousRange);
+            if (response.current !== 1 ||
+                (response.nextPage !== undefined && response.nextPage !== null && response.nextPage !== 2) ||
+                (response.totalPages !== undefined && response.totalPages > maxPages) ||
+                (response.totalItems !== undefined && response.eventCount > response.totalItems)) {
+              throw new Error('Unexpected Localist pagination');
+            }
+            for (const lead of response.leads) {
+              if (!leads.has(lead.id) && !queryLeads.has(lead.id)) queryLeads.set(lead.id, lead);
+            }
+            for (const id of response.withdrawnIds) queryWithdrawnIds.add(id);
+          } catch (error) {
+            previousYearError = error;
+          }
+        }
         for (const lead of queryLeads.values()) {
           if (!leads.has(lead.id)) leads.set(lead.id, lead);
         }
         for (const id of queryWithdrawnIds) withdrawnIds.add(id);
       }
+
+      if (previousYearError && leads.size === 0) throw previousYearError;
 
       return {
         leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)),
