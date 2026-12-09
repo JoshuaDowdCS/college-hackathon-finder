@@ -352,7 +352,8 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         `, refreshUrl, dbUrl, expectedCampus], {
           env: {
             ...process.env, RESEARCH_DATABASE_URL: connection, BRAVE_SEARCH_API_KEY: 'synthetic-only',
-            BRAVE_SEARCH_LIVE: '1', BRAVE_SEARCH_MONTHLY_BUDGET: budget, BRAVE_SEARCH_MAX_PER_REFRESH: '1',
+            BRAVE_SEARCH_LIVE: '1', BRAVE_SEARCH_MONTHLY_BUDGET: budget,
+            BRAVE_SEARCH_RETENTION_AUTHORIZED: '1', BRAVE_SEARCH_MAX_PER_REFRESH: '1',
           },
         });
         assert.equal(stderr.trim(), expectedCampus ? `"Fixture Campus ${expectedCampus}" hackathon` : '');
