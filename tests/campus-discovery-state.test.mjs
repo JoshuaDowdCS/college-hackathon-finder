@@ -317,7 +317,7 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         ON CONFLICT(id) DO NOTHING`, [campusIds]);
       await db.query(`INSERT INTO research.livewhale_progress(campus_id,version,progress)
         SELECT id,1,'{"complete":true}'::jsonb FROM unnest($1::text[]) AS id`, [campusIds]);
-      await db.query(`INSERT INTO research.source_health (id,last_attempt,error) VALUES ($1,now()-interval '1 hour','unsupported')`,
+      await db.query(`INSERT INTO research.source_health (id,last_attempt,error) VALUES ($1,now()-interval '1 hour','attempt reserved')`,
         [searchIds[0]]);
       await db.query(`INSERT INTO research.source_health(id,last_attempt)
         SELECT id,now()-interval '1 hour' FROM unnest($1::text[]) AS id`,[searchIds.slice(1,4)]);
@@ -411,6 +411,7 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
       assert.equal(disabledHealth.error,'unsupported');
       assert.deepEqual(await runRefresh(disabled),
         [{ source: searchIds[3], status: 'ok', leads: 1, withdrawn: 0 }], 're-enabled search prioritizes unattempted campuses');
+      await db.query(`UPDATE research.source_health SET error='unsupported' WHERE id=$1`,[searchIds[0]]);
       assert.deepEqual(await runRefresh(first, '10', report => {
         assert.equal(report.status,'complete');
         assert.ok(report.completedAt);
