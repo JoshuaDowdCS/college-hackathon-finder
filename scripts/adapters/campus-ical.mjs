@@ -448,6 +448,16 @@ function pageEventUrl(value, pageUrl) {
   } catch { return pageUrl; }
 }
 
+function declaredEventUrl(value, pageUrl) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    const url = new URL(value, pageUrl);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) return false;
+    return url.href;
+  } catch { return false; }
+}
+
 function* schemaObjects(root, limit = 1000) {
   const pending = [root];
   const seen = new Set();
@@ -468,21 +478,69 @@ function* schemaObjects(root, limit = 1000) {
   }
 }
 
+function* jsonLdScriptBodies(markup) {
+  // Ignore script-looking text inside inert subtrees such as textarea/title.
+  const inert = new Set(['textarea', 'title', 'style', 'xmp', 'iframe', 'noembed', 'noscript', 'template', 'plaintext']);
+  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+  const token = /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\/?[a-z][^>]*>|[^<]+/gi;
+  const inertStack = [];
+  let collecting = false;
+  let body = '';
+  let count = 0;
+  for (const match of markup.matchAll(token)) {
+    if (++count > 100_000) return;
+    const raw = match[0];
+    if (raw.startsWith('<!--') || raw.startsWith('<!')) continue;
+    if (raw[0] !== '<') {
+      if (collecting && inertStack.length === 0) body += raw;
+      continue;
+    }
+    const closing = /^<\//.test(raw);
+    const name = raw.match(/^<\/?\s*([a-z0-9:-]+)/i)?.[1]?.toLowerCase();
+    if (!name) continue;
+    if (collecting) {
+      if (closing && name === 'script') {
+        yield body;
+        collecting = false;
+        body = '';
+      } else {
+        body += raw;
+      }
+      continue;
+    }
+    if (closing) {
+      if (inertStack.at(-1) === name) inertStack.pop();
+      continue;
+    }
+    const selfClosing = /\/>$/.test(raw) || voidTags.has(name);
+    if (inert.has(name)) {
+      if (!selfClosing) inertStack.push(name);
+      continue;
+    }
+    if (name === 'script' && inertStack.length === 0 && !selfClosing &&
+        attributes(raw).get('type')?.toLowerCase() === 'application/ld+json') {
+      collecting = true;
+      body = '';
+    }
+  }
+}
+
 export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { today, through }) {
   if (typeof markup !== 'string' || markup.length > 2_000_000) throw new Error('Invalid campus event page');
   const leads = new Map();
   const withdrawnIds = new Set();
   const legacyWithdrawals = new Map();
+  const canceledEvents = [];
   const updates = () => ({
     leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)),
     withdrawnIds: [...withdrawnIds],
+    canceledEvents,
     ...(legacyWithdrawals.size ? { legacyWithdrawals: [...legacyWithdrawals.values()] } : {}),
   });
-  const scripts = markup.matchAll(/<script\b(?=[^>]*\btype\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json'|application\/ld\+json(?=[\s>])))[^>]*>([\s\S]*?)<\/script\s*>/gi);
   let objectsRead = 0;
-  for (const match of scripts) {
+  for (const script of jsonLdScriptBodies(markup)) {
     let root;
-    try { root = JSON.parse(match[1].trim()); } catch { continue; }
+    try { root = JSON.parse(script.trim()); } catch { continue; }
     for (const value of schemaObjects(root)) {
       if (++objectsRead > 1000) return updates();
       if (!isSchemaEvent(value)) continue;
@@ -505,6 +563,11 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       const status = schemaEventStatus(value.eventStatus);
       if (['eventcancelled', 'cancelled', 'eventcanceled', 'canceled', 'eventpostponed', 'postponed'].includes(status) || movedTitle.test(title)) {
         withdrawnIds.add(leadId);
+        canceledEvents.push({
+          title,
+          eventUrl: pageEventUrl(typeof value.url === 'string' ? value.url : '', sourceUrl),
+          declaredUrl: declaredEventUrl(value.url, sourceUrl),
+        });
         markLegacy();
         continue;
       }
@@ -520,6 +583,7 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         state,
         sourceUrl,
         notes: eventPageNote,
+        declaredUrl: declaredEventUrl(value.url, sourceUrl),
         details: {
           startsOn,
           endsOn,

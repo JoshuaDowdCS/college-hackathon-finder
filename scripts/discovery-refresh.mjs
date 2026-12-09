@@ -13,8 +13,7 @@ export function interleaveSourceFamilies(families) {
   return result;
 }
 
-async function fetchSource(source) {
-  const attemptedAt = new Date();
+async function fetchSource(source, attemptedAt) {
   try {
     const data = await source.fetchLeads();
     if (data && !Array.isArray(data) && data.unsupported === true) {
@@ -116,25 +115,38 @@ export async function refreshSources(db, sources) {
   let cursor = 0;
   let fatal = null;
   let persistence = Promise.resolve();
-  const save = result => {
-    const current = persistence.then(async () => {
-      try {
-        results[result.index] = await recordSource(db, { ...result, error: result.error ?? (result.status === 'unsupported' ? 'unsupported' : null) });
-      } catch (error) {
-        if (!/^2[23][0-9A-Z]{3}$/.test(error?.code ?? '')) throw error;
-        results[result.index] = await recordSource(db, { ...result, error: `Invalid source data (${error.code})`, status: 'failed' });
-      }
-    });
+  const serializeWrite = write => {
+    const current = persistence.then(write);
     persistence = current.catch(() => {});
     return current;
   };
+  const save = result => serializeWrite(async () => {
+    try {
+      results[result.index] = await recordSource(db, { ...result, error: result.error ?? (result.status === 'unsupported' ? 'unsupported' : null) });
+    } catch (error) {
+      if (!/^2[23][0-9A-Z]{3}$/.test(error?.code ?? '')) throw error;
+      results[result.index] = await recordSource(db, { ...result, error: `Invalid source data (${error.code})`, status: 'failed' });
+    }
+  });
   await Promise.all(Array.from({ length: Math.min(4, sources.length) }, async () => {
     for (;;) {
       if (fatal) return;
       const index = cursor++;
       if (index >= sources.length) return;
       try {
-        const result = await fetchSource(sources[index]);
+        const source = sources[index];
+        let attemptedAt = new Date();
+        if (source.reserveAttempt) {
+          // Use the writer queue so the reservation cannot run inside another
+          // source's transaction on this connection.
+          attemptedAt = await serializeWrite(() => !fatal && source.reserveAttempt(db, attemptedAt));
+          if (fatal) return;
+          if (!attemptedAt) {
+            results[index] = { source: source.id, status: 'superseded', leads: 0 };
+            continue;
+          }
+        }
+        const result = await fetchSource(source, attemptedAt);
         if (fatal) return;
         await save({ ...result, index });
       } catch (error) {

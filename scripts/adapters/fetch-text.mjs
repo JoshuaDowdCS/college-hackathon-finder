@@ -1,11 +1,14 @@
 import { lookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
+import { StringDecoder } from 'node:string_decoder';
 
 const maxBytes = 2_000_000;
 
-export async function fetchText(url, { timeoutMs = 12000 } = {}) {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12000) throw new RangeError('Invalid discovery timeout');
+export async function fetchText(url, { timeoutMs = 12000, headers, byteLimit = maxBytes } = {}) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12000 || !Number.isSafeInteger(byteLimit) || byteLimit < 1 || byteLimit > maxBytes) throw new RangeError('Invalid discovery timeout');
   const response = await fetch(url, {
+    headers,
     redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -22,7 +25,7 @@ export async function fetchText(url, { timeoutMs = 12000 } = {}) {
     const { done, value } = await reader.read();
     if (done) return text + decoder.decode();
     bytes += value.byteLength;
-    if (bytes > maxBytes) {
+    if (bytes > byteLimit) {
       await reader.cancel();
       throw new Error('Discovery response exceeds size limit');
     }
@@ -31,17 +34,15 @@ export async function fetchText(url, { timeoutMs = 12000 } = {}) {
 }
 
 export function isPublicIPv4(address) {
+  if (typeof address !== 'string' || isIP(address) !== 4) return false;
   const octets = address.split('.').map(Number);
-  if (octets.length !== 4 || octets.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  const [a, b, c, d] = octets;
+  const [a, b, c] = octets;
   const reserved = a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
     (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
     (a === 203 && b === 0 && c === 113);
-  if (reserved) return false;
-  if (a === 192 && b === 0 && c === 0 && (d === 170 || d === 171)) return false;
-  return true;
+  return !reserved;
 }
 
 export function pinnedIPv4Lookup(address) {
@@ -57,17 +58,17 @@ function campusBaseHost(hostname) {
   return labels.slice(-2).join('.');
 }
 
-async function fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel }) {
+async function fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel, resolveHost = lookup, requestHttps = httpsRequest }) {
   let dnsTimer;
   const answer = await Promise.race([
-    lookup(url.hostname, { family: 4 }),
-    new Promise((_, reject) => { dnsTimer = setTimeout(() => reject(new Error('Campus calendar DNS lookup timed out')), 1000); }),
+    resolveHost(url.hostname, { family: 4 }),
+    new Promise((_, reject) => { dnsTimer = setTimeout(() => reject(new Error(`${errorLabel} DNS lookup timed out`)), 1000); }),
   ]).finally(() => clearTimeout(dnsTimer));
   const { address } = answer;
-  if (!isPublicIPv4(address)) throw new Error('Campus calendar host did not resolve to a public IPv4 address');
+  if (!isPublicIPv4(address)) throw new Error(`${errorLabel} host did not resolve to a public IPv4 address`);
 
   return new Promise((resolve, reject) => {
-    const request = httpsRequest(url, {
+    const request = requestHttps(url, {
       agent: false,
       family: 4,
       headers: { accept },
@@ -84,22 +85,42 @@ async function fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel }) {
       }
       let body = '';
       let bytes = 0;
-      response.setEncoding('utf8');
+      const decoder = new StringDecoder('utf8');
       response.on('data', chunk => {
-        bytes += Buffer.byteLength(chunk);
+        bytes += chunk.length;
         if (bytes > maxBytes) {
           request.destroy(new Error('Discovery response exceeds size limit'));
           return;
         }
-        body += chunk;
+        body += decoder.write(chunk);
       });
-      response.on('end', () => resolve(body));
+      response.on('end', () => resolve(body + decoder.end()));
       response.on('error', reject);
-      response.on('aborted', () => reject(new Error('Campus calendar response aborted')));
+      response.on('aborted', () => reject(new Error(`${errorLabel} response aborted`)));
     });
-      request.setTimeout(timeoutMs, () => request.destroy(new Error(`${errorLabel} request timed out`)));
+    request.setTimeout(timeoutMs, () => request.destroy(new Error(`${errorLabel} request timed out`)));
     request.on('error', reject);
     request.end();
+  });
+}
+
+export function publicHttpsUrl(input) {
+  const url = URL.parse(input);
+  if (!url || url.protocol !== 'https:' || url.port || url.username || url.password ||
+      isIP(url.hostname) || url.hostname.length > 253 || /\.(?:local|localhost|internal|invalid|test|example|onion)$/i.test(url.hostname) ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(url.hostname)) return null;
+  return url;
+}
+
+export async function fetchPublicHttpsText(input, { timeoutMs = 5000, resolveHost, requestHttps } = {}) {
+  const url = publicHttpsUrl(input);
+  if (!url || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) {
+    throw new Error('Invalid public HTTPS request');
+  }
+  return fetchPinnedPublicText(url, {
+    timeoutMs, resolveHost, requestHttps,
+    accept: 'text/html, application/xhtml+xml;q=0.9',
+    errorLabel: 'Organizer page',
   });
 }
 

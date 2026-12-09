@@ -7,8 +7,10 @@ import { fetchPublicEduText } from './adapters/fetch-text.mjs';
 import { makeInvolveSource } from './adapters/involve.mjs';
 import { makeTribeCalendarSource } from './adapters/tribe-calendar.mjs';
 import { makeCampusIcsSource } from './adapters/campus-ical.mjs';
+import { braveCampusSourceId, makeBraveCampusSearchSource } from './adapters/brave-search.mjs';
+import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, reserveBraveAttempt } from './brave-search-policy.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
-import { planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
+import { planCampusDiscoveryBatch } from './campus-discovery-state.mjs';
 import { interleaveSourceFamilies, refreshSources } from './discovery-refresh.mjs';
 
 const campusCalendars = [
@@ -39,13 +41,19 @@ const sources = [
   hackHqSource,
   ...campusCalendars.map(campus => ({ ...makeLocalistSource(campus), campusId: campus.campusId, campusName: campus.campusName })),
 ];
+const braveMetrics = { queries: 0, pageRequests: 0, pageFailures: 0, budgetExhausted: false };
+const braveEnabled = Boolean(braveLiveKey());
+const braveMonthlyLimit = braveEnabled ? braveMonthlyQueryLimit() : null;
+const braveDeadline = Date.now() + 90_000;
+let campusSearchPending = 0;
 const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const { rows } = await db.query(`SELECT id,name,state,institution_type,homepage,latitude,longitude
     FROM research.campuses WHERE dataset_year >= 2025 AND homepage IS NOT NULL`);
   const now = new Date();
   const nowMs = now.getTime();
   const { rows: healthRows } = await db.query(`SELECT id,last_attempt,last_success,error
-    FROM research.source_health WHERE id LIKE 'involve-%' OR id LIKE 'tribe-%' OR id LIKE 'localist-auto-%' OR id LIKE 'ics-auto-%'`);
+    FROM research.source_health WHERE id LIKE 'involve-%' OR id LIKE 'tribe-%' OR id LIKE 'localist-auto-%'
+      OR id LIKE 'ics-auto-%' OR id LIKE 'websearch-%'`);
   const health = new Map(healthRows.map(row => [row.id, row]));
   const checkedRecently = new Set(healthRows.filter(row => row.last_attempt && nowMs - new Date(row.last_attempt).getTime() < 20 * 60 * 60 * 1000).map(row => row.id));
   const candidates = listCampusInvolveCandidates(rows);
@@ -64,12 +72,39 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       `involve-${campus.campusId}`,
       `tribe-${campus.campusId}`,
       `ics-auto-${campus.campusId}`,
+      braveCampusSourceId(campus.campusId),
       ...localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId).map(candidate => candidate.sourceId),
   ];
-  const batchCandidates = await planCampusDiscoveryCohort(db, candidates, health, sourceIdsForCampus, {
+  const { candidates: batchCandidates, startedAt } = await planCampusDiscoveryBatch(db, candidates, health, sourceIdsForCampus, {
     now,
     limit: campusInvolveBatchSize,
+    requiresSuccess: id => id.startsWith('websearch-'),
   });
+  const searchHealth = campus => health.get(braveCampusSourceId(campus.campusId));
+  campusSearchPending = batchCandidates.filter(campus => {
+    const success = searchHealth(campus)?.last_success;
+    return !success || new Date(success) < new Date(startedAt);
+  }).length;
+  const campusSearchSources = batchCandidates.filter(campus =>
+    braveAttemptDue(searchHealth(campus), startedAt, now, { enabled: braveEnabled }),
+  ).sort((a, b) => Number(new Date(searchHealth(a)?.last_attempt ?? 0)) - Number(new Date(searchHealth(b)?.last_attempt ?? 0)))
+    .slice(0, braveMaxPerRefresh()).map(campus => {
+      const source = makeBraveCampusSearchSource(campus, { metrics: braveMetrics });
+      return {
+        ...source,
+        async reserveAttempt(db, attemptedAt) {
+          if (braveMetrics.budgetExhausted || (braveEnabled && attemptedAt.getTime() >= braveDeadline)) return null;
+          const reservation = await reserveBraveAttempt(db, source.id, startedAt, attemptedAt, {
+            monthlyLimit: braveMonthlyLimit, activeCohort: true,
+          });
+          if (reservation === braveBudgetExhausted) {
+            braveMetrics.budgetExhausted = true;
+            return null;
+          }
+          return reservation;
+        },
+      };
+    });
   const confirmed = selectCampusCalendarRetries(candidates, health, 'involve', { now, limit: campusInvolveConfirmedLimit });
   const confirmedTribe = selectCampusCalendarRetries(candidates, health, 'tribe', { now, limit: 4 });
   const confirmedLocalist = selectCampusCalendarRetries(localistAutoCandidates, health, 'localist-auto', {
@@ -139,7 +174,18 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     tribeSources,
     localistAutoSources,
     campusIcsSources,
+    campusSearchSources,
   ]));
 });
-console.log(JSON.stringify(result));
+const checksCompleted = result.sources.filter(source => source.source.startsWith('websearch-') && source.status === 'ok').length;
+console.log(JSON.stringify({
+  ...result,
+  webSearch: {
+    enabled: braveEnabled,
+    ...braveMetrics,
+    checksCompleted,
+    checksPending: Math.max(0, campusSearchPending - checksCompleted),
+    estimatedCostUsd: Number((braveMetrics.queries * braveRequestPriceUsd).toFixed(3)),
+  },
+}));
 if (result.status !== 'ok') process.exitCode = 1;

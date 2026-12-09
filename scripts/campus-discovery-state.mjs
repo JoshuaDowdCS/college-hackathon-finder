@@ -4,13 +4,14 @@ const cohortId = 'campus-provider-cohort';
 const dailyIntervalMs = 24 * 60 * 60 * 1000;
 const currentOrderingVersion = 'ipeds-level-interleave-v1';
 
-export function cohortProvidersAttempted(campuses, health, sourceIdsFor, startedAt) {
+export function cohortProvidersAttempted(campuses, health, sourceIdsFor, startedAt, requiresSuccess = () => false) {
   const startedMs = new Date(startedAt).getTime();
   if (!Array.isArray(campuses) || !(health instanceof Map) || typeof sourceIdsFor !== 'function' || !Number.isFinite(startedMs)) return false;
   return campuses.every(campus => {
     const sourceIds = sourceIdsFor(campus);
     return Array.isArray(sourceIds) && sourceIds.length > 0 && sourceIds.every(id => {
-      const attempt = health.get(id)?.last_attempt;
+      const source = health.get(id);
+      const attempt = requiresSuccess(id) ? source?.last_success : source?.last_attempt;
       const attemptedAt = attempt ? new Date(attempt).getTime() : NaN;
       return Number.isFinite(attemptedAt) && attemptedAt >= startedMs;
     });
@@ -31,11 +32,16 @@ export function selectNextCampusCohort(campuses, previousIds, limit) {
 }
 
 export async function planCampusDiscoveryCohort(db, campuses, health, sourceIdsFor, { now = new Date(), limit = 64 } = {}) {
+  const { candidates } = await planCampusDiscoveryBatch(db, campuses, health, sourceIdsFor, { now, limit });
+  return candidates;
+}
+
+export async function planCampusDiscoveryBatch(db, campuses, health, sourceIdsFor, { now = new Date(), limit = 64, requiresSuccess = () => false } = {}) {
   if (!Array.isArray(campuses) || !(health instanceof Map) || typeof sourceIdsFor !== 'function' ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isFinite(now.getTime())) {
     throw new TypeError('Invalid campus discovery state');
   }
-  if (!campuses.length) return [];
+  if (!campuses.length) return { candidates: [], startedAt: null };
   const byId = new Map(campuses.map(campus => [campus.campusId, campus]));
   if (byId.size !== campuses.length || campuses.some(campus => typeof campus.campusId !== 'string')) {
     throw new Error('Campus candidates require unique identifiers');
@@ -48,14 +54,14 @@ export async function planCampusDiscoveryCohort(db, campuses, health, sourceIdsF
     const activeIds = (state.campus_ids ?? []).filter(id => byId.has(id));
     const active = activeIds.map(id => byId.get(id));
     const startMs = new Date(state.started_at).getTime();
-    const complete = active.length > 0 && cohortProvidersAttempted(active, health, sourceIdsFor, state.started_at);
+    const complete = active.length > 0 && cohortProvidersAttempted(active, health, sourceIdsFor, state.started_at, requiresSuccess);
     const shouldAdvance = active.length === 0 ||
       (complete && now.getTime() - startMs >= dailyIntervalMs);
     if (!shouldAdvance) {
       if (activeIds.length !== state.campus_ids.length) {
         await db.query('UPDATE research.campus_discovery_state SET campus_ids=$2, updated_at=$3 WHERE id=$1', [cohortId, activeIds, now]);
       }
-      return active;
+      return { candidates: active, startedAt: state.started_at };
     }
 
     let selected;
@@ -70,6 +76,6 @@ export async function planCampusDiscoveryCohort(db, campuses, health, sourceIdsF
     const ids = selected.map(campus => campus.campusId);
     await db.query(`UPDATE research.campus_discovery_state SET campus_ids=$2, started_at=$3, updated_at=$3,
       ordering_version=$4 WHERE id=$1`, [cohortId, ids, now, orderingVersion]);
-    return selected;
+    return { candidates: selected, startedAt: now };
   });
 }
