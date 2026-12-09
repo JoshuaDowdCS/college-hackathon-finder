@@ -72,6 +72,38 @@ test('Involve checks campus identity and keeps event dates in the campus time zo
   });
 });
 
+test('Involve retains ended editions in the prior UTC year and rejects dates outside the window', async () => {
+  const source = makeInvolveSource(configuration, {
+    fetchSource: async url => JSON.stringify(url.endsWith('/app/campus') ? sampleCampus : [
+      event({ eventNoSqlId: '11111111-1111-4111-8111-111111111111', startDateTimeUtc: '2026-01-11T12:00:00Z', hasEventEnded: true }),
+      event({ eventNoSqlId: '22222222-2222-4222-8222-222222222222', startDateTimeUtc: '2026-01-10T12:00:00Z', hasEventEnded: true }),
+      event({ eventNoSqlId: '33333333-3333-4333-8333-333333333333', startDateTimeUtc: '2025-12-31T12:00:00Z', hasEventEnded: true }),
+      event({ eventNoSqlId: '44444444-4444-4444-8444-444444444444', startDateTimeUtc: '2027-01-11T12:00:00Z', hasEventEnded: true }),
+      event({ eventNoSqlId: '55555555-5555-4555-8555-555555555555', startDateTimeUtc: '2027-02-01T12:00:00Z', hasEventEnded: true }),
+    ]),
+  });
+
+  const result = await source.fetchLeads(today);
+  assert.deepEqual(result.leads.map(lead => lead.id), [
+    'involve-example-11111111-1111-4111-8111-111111111111',
+  ]);
+});
+
+test('Involve clamps a leap-day prior-year boundary to the last valid day of February', async () => {
+  const leapDay = new Date('2028-02-29T12:00:00Z');
+  const source = makeInvolveSource(configuration, {
+    fetchSource: async url => JSON.stringify(url.endsWith('/app/campus') ? sampleCampus : [
+      event({ eventNoSqlId: '66666666-6666-4666-8666-666666666666', startDateTimeUtc: '2027-02-28T12:00:00Z', endDateTimeUtc: null, hasEventEnded: true }),
+      event({ eventNoSqlId: '77777777-7777-4777-8777-777777777777', startDateTimeUtc: '2027-02-27T12:00:00Z', hasEventEnded: true }),
+    ]),
+  });
+
+  const result = await source.fetchLeads(leapDay);
+  assert.deepEqual(result.leads.map(lead => lead.id), [
+    'involve-example-66666666-6666-4666-8666-666666666666',
+  ]);
+});
+
 test('Involve keeps standalone campus hack events and marks non-tenant hosts as unsupported', async () => {
   const branded = makeInvolveSource(configuration, {
     fetchSource: async url => JSON.stringify(url.endsWith('/app/campus') ? sampleCampus : [
