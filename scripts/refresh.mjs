@@ -9,6 +9,7 @@ import { fetchPublicEduText } from './adapters/fetch-text.mjs';
 import { makeInvolveSource } from './adapters/involve.mjs';
 import { makeTribeCalendarSource } from './adapters/tribe-calendar.mjs';
 import { makeCampusIcsSource } from './adapters/campus-ical.mjs';
+import { makeLiveWhaleSource } from './adapters/livewhale.mjs';
 import { braveCampusSourceId, makeBraveCampusSearchSource } from './adapters/brave-search.mjs';
 import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot, reserveBraveAttempt } from './brave-search-policy.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
@@ -58,7 +59,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const now = new Date();
   const nowMs = now.getTime();
   const { rows: healthRows } = await db.query(`SELECT id,last_attempt,last_success,error
-    FROM research.source_health WHERE id LIKE 'involve-%' OR id LIKE 'tribe-%' OR id LIKE 'localist-auto-%'
+    FROM research.source_health WHERE id LIKE 'involve-%' OR id LIKE 'tribe-%' OR id LIKE 'livewhale-%' OR id LIKE 'localist-auto-%'
       OR id LIKE 'ics-auto-%' OR id LIKE 'websearch-%'`);
   const health = new Map(healthRows.map(row => [row.id, row]));
   const checkedRecently = new Set(healthRows.filter(row => row.last_attempt && nowMs - new Date(row.last_attempt).getTime() < 20 * 60 * 60 * 1000).map(row => row.id));
@@ -87,6 +88,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       `involve-${campus.campusId}`,
       `tribe-${campus.campusId}`,
       `ics-auto-${campus.campusId}`,
+      `livewhale-${campus.campusId}`,
       ...localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId).map(candidate => candidate.sourceId),
   ];
   const batchCandidates = await planCampusDiscoveryCohort(db, candidates, health, sourceIdsForCampus, {
@@ -121,6 +123,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     now, limit: campusInvolveConfirmedLimit, sourceIdFor: candidate => candidate.sourceId,
   });
   const confirmedIcs = selectCampusCalendarRetries(candidates, health, 'ics-auto', { now, limit: campusInvolveConfirmedLimit });
+  const confirmedLiveWhale = selectCampusCalendarRetries(candidates, health, 'livewhale', { now, limit: campusInvolveConfirmedLimit });
   const poll = new Map([...confirmed, ...batchCandidates].map(campus => [campus.campusId, campus]));
   const involveSources = [...poll.values()].filter(campus => !checkedRecently.has(`involve-${campus.campusId}`)).flatMap(campus => {
     try {
@@ -178,12 +181,19 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       })];
     } catch { return []; }
   });
+  const liveWhalePoll = new Map([...confirmedLiveWhale, ...batchCandidates].map(campus => [campus.campusId, campus]));
+  const liveWhaleSources = [...liveWhalePoll.values()].filter(campus => !checkedRecently.has(`livewhale-${campus.campusId}`)).map(campus => ({
+    ...makeLiveWhaleSource(campus),
+    campusId: campus.campusId,
+    campusName: campus.campusName,
+  }));
   const refreshed = await refreshSources(db, interleaveSourceFamilies([
     sources,
     involveSources,
     tribeSources,
     localistAutoSources,
     campusIcsSources,
+    liveWhaleSources,
     campusSearchSources,
   ]));
   if (pilotSize && !pilotCompletedAt) pilotCompletedAt = await completeBravePilot(db);
