@@ -35,7 +35,59 @@ export function braveAttemptDue(health, startedAt, now, { enabled }) {
     now.getTime() - new Date(health.last_attempt).getTime() >= braveRetryMs);
 }
 
-export async function reserveBraveAttempt(db, id, startedAt, attemptedAt, { monthlyLimit = null, activeCohort = false } = {}) {
+const regions = [
+  'CT ME MA NH RI VT NJ NY PA',
+  'IL IN MI OH WI IA KS MN MO NE ND SD',
+  'DE DC FL GA MD NC SC VA WV AL KY MS TN AR LA OK TX',
+  'AZ CO ID MT NV NM UT WY AK CA HI OR WA',
+].map(region => new Set(region.split(' ')));
+const levels = ['two-year', 'four-year'];
+const pilotSize = 100;
+
+export function selectBravePilotIds(campuses) {
+  const strata = regions.flatMap(region => levels.map(level =>
+    campuses.filter(campus => region.has(campus.state) && campus.institutionType === level)
+      .map(campus => campus.campusId).sort(),
+  ));
+  const selected = new Set();
+  const longest = Math.max(...strata.map(group => group.length));
+  for (let i = 0; i < longest && selected.size < pilotSize; i++) {
+    for (const group of strata) {
+      if (group[i]) selected.add(group[i]);
+      if (selected.size === pilotSize) break;
+    }
+  }
+  return selected.size === pilotSize ? [...selected] : [];
+}
+
+export async function loadBravePilot(db, candidates, now) {
+  const ids = selectBravePilotIds(candidates);
+  if (ids.length) await db.query(`
+    INSERT INTO research.brave_search_pilot(singleton,campus_ids,started_at)
+    VALUES (TRUE,$1,$2) ON CONFLICT (singleton) DO NOTHING
+  `, [ids, now]);
+  const { rows: [pilot] } = await db.query(`
+    SELECT campus_ids,started_at,completed_at FROM research.brave_search_pilot WHERE singleton
+  `);
+  return pilot ? { campusIds: pilot.campus_ids, startedAt: pilot.started_at, completedAt: pilot.completed_at } :
+    { campusIds: [], startedAt: null, completedAt: null };
+}
+
+export async function completeBravePilot(db) {
+  const { rows: [pilot] } = await db.query(`
+    UPDATE research.brave_search_pilot AS pilot
+    SET completed_at=clock_timestamp()
+    WHERE singleton AND completed_at IS NULL AND NOT EXISTS (
+      SELECT 1 FROM unnest(pilot.campus_ids) AS campus(id)
+      LEFT JOIN research.source_health AS health ON health.id='websearch-' || campus.id
+      WHERE health.last_success IS NULL OR health.last_success < pilot.started_at
+    )
+    RETURNING completed_at
+  `);
+  return pilot?.completed_at ?? null;
+}
+
+export async function reserveBraveAttempt(db, id, startedAt, attemptedAt, { monthlyLimit = null, activePilot = false } = {}) {
   // Commit before HTTP. Roll back the attempt if there is no budget, while a
   // charged or uncertain provider attempt retains its committed reservation.
   try {
@@ -45,8 +97,8 @@ export async function reserveBraveAttempt(db, id, startedAt, attemptedAt, { mont
         INSERT INTO research.source_health (id,last_attempt,error)
         SELECT $1,GREATEST($2::timestamptz,$3::timestamptz),'attempt reserved'
         WHERE NOT $6::boolean OR EXISTS (
-          SELECT 1 FROM research.campus_discovery_state
-          WHERE id='campus-provider-cohort' AND date_trunc('milliseconds',started_at)=$2::timestamptz
+          SELECT 1 FROM research.brave_search_pilot
+          WHERE singleton AND completed_at IS NULL AND date_trunc('milliseconds',started_at)=$2::timestamptz
             AND substring($1 FROM 11)=ANY(campus_ids)
           FOR SHARE
         )
@@ -57,7 +109,7 @@ export async function reserveBraveAttempt(db, id, startedAt, attemptedAt, { mont
           AND (source_health.error='unsupported' OR source_health.last_attempt <= $5::timestamptz)
         )
         RETURNING last_attempt
-      `, [id, startedAt, attemptedAt, budgetEnabled, new Date(attemptedAt.getTime() - braveRetryMs), activeCohort]);
+      `, [id, startedAt, attemptedAt, budgetEnabled, new Date(attemptedAt.getTime() - braveRetryMs), activePilot]);
       const reservedAt = rows[0]?.last_attempt;
       if (!reservedAt) return null;
       if (budgetEnabled) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { braveAttemptDue, braveBudgetExhausted, braveMaxPerRefresh, braveMonthlyQueryLimit, reserveBraveAttempt } from '../scripts/brave-search-policy.mjs';
+import { braveAttemptDue, braveBudgetExhausted, braveMaxPerRefresh, braveMonthlyQueryLimit, loadBravePilot, reserveBraveAttempt, selectBravePilotIds } from '../scripts/brave-search-policy.mjs';
 import { database } from '../scripts/db.mjs';
 import { listCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
 import { cohortProvidersAttempted, planCampusDiscoveryCohort, selectNextCampusCohort } from '../scripts/campus-discovery-state.mjs';
@@ -249,17 +249,59 @@ test('Brave reserves monthly budget atomically across campuses and retries after
   });
 });
 
+const representativeCampuses = () => ['MA','IL','TX','CA'].flatMap((state, region) =>
+  ['two-year','four-year'].flatMap((institutionType, level) => Array.from({length:16}, (_, index) => ({
+    campusId: String(970000 + region*1000 + level*100 + index), state, institutionType,
+  }))),
+);
+
+test('Brave selects exactly 100 eligible schools across regions and levels', () => {
+  const campuses = representativeCampuses();
+  assert.deepEqual(selectBravePilotIds(campuses.slice(0,99)), []);
+  const ids = selectBravePilotIds(campuses);
+  assert.equal(ids.length,100);
+  assert.equal(new Set(ids).size,100);
+  assert.deepEqual(selectBravePilotIds(campuses.slice().reverse()),ids);
+  const selected = campuses.filter(campus => ids.includes(campus.campusId));
+  for (const state of ['MA','IL','TX','CA']) {
+    for (const type of ['two-year','four-year']) {
+      assert.ok(selected.filter(campus => campus.state === state && campus.institutionType === type).length >= 12);
+    }
+  }
+});
+
+test('the paid pilot waits for 100 schools and persists its immutable roster', { skip: !connection }, async () => {
+  const campuses = representativeCampuses();
+  const now = new Date('2026-12-01T00:00:00Z');
+  await database(connection, async db => {
+    try {
+      const incomplete = await loadBravePilot(db,campuses.slice(0,99),now);
+      assert.deepEqual(incomplete,{ campusIds:[], startedAt:null, completedAt:null });
+      const first = await loadBravePilot(db,campuses,now);
+      assert.equal(first.campusIds.length,100);
+      assert.deepEqual(first.campusIds,selectBravePilotIds(campuses));
+      const changedDirectory = campuses.map(campus => ({ ...campus, campusId:'1' + campus.campusId }));
+      assert.deepEqual(await loadBravePilot(db,changedDirectory,new Date()),first);
+    } finally {
+      await db.query('DELETE FROM research.brave_search_pilot');
+    }
+  });
+});
+
 test('normal refresh caps mocked Brave queries, preserves deferrals, and records disabled sources', { skip: !connection }, async () => {
   const [first, pending, deferred, disabled, outside] = ['980101', '980102', '980103', '980104', '980105'];
   const active = [first, pending, deferred, disabled];
-  const campusIds = [...active, outside];
+  const alreadyChecked = Array.from({length:96}, (_, index) => String(981000 + index));
+  const pilotIds = [...active, ...alreadyChecked];
+  const campusIds = [...active, outside, ...alreadyChecked];
   const cohortId = 'campus-provider-cohort';
-  const existingProviders = active.flatMap(id => [
+  const providerIdsFor = ids => ids.flatMap(id => [
     `involve-${id}`, `tribe-${id}`, `ics-auto-${id}`,
     ...['root', 'events', 'calendar'].map(variant => `localist-auto-${id}-${variant}`),
   ]);
   const searchIds = campusIds.map(id => `websearch-${id}`);
-  const sourceIds = [...existingProviders, ...searchIds];
+  const existingProviders = providerIdsFor(active);
+  const sourceIds = [...providerIdsFor(campusIds), ...searchIds];
   const refreshUrl = new URL('../scripts/refresh.mjs', import.meta.url).href;
   const dbUrl = new URL('../scripts/db.mjs', import.meta.url).href;
   const run = promisify(execFile);
@@ -269,12 +311,12 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         SELECT id,'Fixture Campus ' || id,'CA','two-year',2025,'https://fixture' || id || '.edu/'
         FROM unnest($1::text[]) AS id`, [campusIds]);
       await db.query(`INSERT INTO research.campus_discovery_state (id,campus_ids,started_at,updated_at,ordering_version)
-        VALUES ($1,$2,now()-interval '2 hours',now(),'ipeds-level-interleave-v1')`, [cohortId, active]);
+        VALUES ($1,$2,now()-interval '25 hours',now(),'ipeds-level-interleave-v1')`, [cohortId, active]);
       await db.query(`INSERT INTO research.source_health (id,last_attempt)
         SELECT id,now()-interval '1 hour' FROM unnest($1::text[]) AS id`, [existingProviders]);
       await db.query(`INSERT INTO research.source_health (id,last_attempt,error) VALUES ($1,now()-interval '1 hour','unsupported')`,
         [searchIds[0]]);
-      const runRefresh = async (expectedCampus, budget = '10') => {
+      const runRefresh = async (expectedCampus, budget = '10', check = () => {}) => {
         const { stdout, stderr } = await run(process.execPath, ['--input-type=module', '--eval', `
         import assert from 'node:assert/strict';
         import { syncBuiltinESMExports } from 'node:module';
@@ -315,12 +357,24 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         assert.equal(output.webSearch.pageFailures, calls, 'mocked DNS leaves a candidate undated');
         assert.equal(output.webSearch.checksCompleted, calls);
         assert.equal(output.webSearch.estimatedCostUsd, calls * 0.005);
+        check(output.webSearch);
         return output.sources.filter(source => source.source.startsWith('websearch-'));
       };
+      assert.deepEqual(await runRefresh('', '0', report => assert.equal(report.status,'disabled')), []);
+      const { rows:[rotated] } = await db.query('SELECT campus_ids FROM research.campus_discovery_state WHERE id=$1',[cohortId]);
+      assert.notDeepEqual(rotated.campus_ids,active,'disabled Brave must not block normal feed rotation');
+      assert.equal((await db.query('SELECT 1 FROM research.brave_search_pilot')).rowCount,0);
+      await db.query(`UPDATE research.campus_discovery_state
+        SET campus_ids=$1, started_at=now()-interval '2 hours' WHERE id=$2`,[active,cohortId]);
+      await db.query(`INSERT INTO research.brave_search_pilot(singleton,campus_ids,started_at)
+        VALUES (TRUE,$1,now()-interval '2 hours')`,[pilotIds]);
+      await db.query(`INSERT INTO research.source_health(id,last_attempt,last_success)
+        SELECT 'websearch-' || id,now()-interval '1 hour',now()-interval '1 hour'
+        FROM unnest($1::text[]) AS id`,[alreadyChecked]);
       assert.deepEqual(await runRefresh(pending),
         [{ source: searchIds[1], status: 'ok', leads: 1, withdrawn: 0 }]);
       const { rows: deferredAttempts } = await db.query(
-        'SELECT id FROM research.source_health WHERE id=ANY($1::text[])', [searchIds.slice(2)],
+        'SELECT id FROM research.source_health WHERE id=ANY($1::text[])', [searchIds.slice(2,5)],
       );
       assert.deepEqual(deferredAttempts, [], 'deferred and out-of-cohort campuses are not marked attempted');
       const { rows } = await db.query(`SELECT campus_id,status,source_url,details,discovery_source_id
@@ -333,21 +387,26 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         [{ source: searchIds[2], status: 'superseded', leads: 0 }], 'monthly cap blocks any further provider request');
       assert.deepEqual(await runRefresh(deferred),
         [{ source: searchIds[2], status: 'ok', leads: 1, withdrawn: 0 }]);
-      assert.deepEqual(await runRefresh('', '0'),
-        [{ source: searchIds[3], status: 'unsupported', leads: 0 }]);
-      const { rows: [disabledHealth] } = await db.query(
-        'SELECT last_attempt,last_success,error FROM research.source_health WHERE id=$1', [searchIds[3]],
-      );
-      assert.ok(disabledHealth.last_attempt);
-      assert.equal(disabledHealth.last_success, null);
-      assert.equal(disabledHealth.error, 'unsupported');
-      assert.deepEqual(await runRefresh(first),
-        [{ source: searchIds[0], status: 'ok', leads: 1, withdrawn: 0 }], 'enabling search retries unsupported sources');
+      assert.deepEqual(await runRefresh('', '0'), []);
+      assert.equal((await db.query('SELECT 1 FROM research.source_health WHERE id=$1',[searchIds[3]])).rowCount,0);
       assert.deepEqual(await runRefresh(disabled),
-        [{ source: searchIds[3], status: 'ok', leads: 1, withdrawn: 0 }]);
+        [{ source: searchIds[3], status: 'ok', leads: 1, withdrawn: 0 }], 're-enabled search prioritizes unattempted campuses');
+      assert.deepEqual(await runRefresh(first, '10', report => {
+        assert.equal(report.status,'complete');
+        assert.ok(report.completedAt);
+        assert.equal(report.pilotSize,100);
+        assert.equal(report.checksPending,0);
+      }), [{ source: searchIds[0], status: 'ok', leads: 1, withdrawn: 0 }]);
       const { rows: [cohort] } = await db.query('SELECT campus_ids FROM research.campus_discovery_state WHERE id=$1', [cohortId]);
       assert.deepEqual(cohort.campus_ids, active);
+      await db.query(`UPDATE research.campus_discovery_state SET started_at=now()-interval '25 hours' WHERE id=$1`,[cohortId]);
+      assert.deepEqual(await runRefresh('', '10', report => assert.equal(report.status,'complete')), []);
+      const { rows:[pilot] } = await db.query('SELECT campus_ids,completed_at FROM research.brave_search_pilot');
+      assert.deepEqual(pilot.campus_ids,pilotIds);
+      assert.ok(pilot.completed_at);
+      assert.equal((await db.query('SELECT 1 FROM research.source_health WHERE id=$1',[searchIds[4]])).rowCount,0);
     } finally {
+      await db.query('DELETE FROM research.brave_search_pilot');
       await db.query('DELETE FROM research.records WHERE discovery_source_id=ANY($1::text[])', [searchIds]);
       await db.query('DELETE FROM research.campus_discovery_state WHERE id=$1', [cohortId]);
       await db.query('DELETE FROM research.source_health WHERE id=ANY($1::text[])', [sourceIds]);

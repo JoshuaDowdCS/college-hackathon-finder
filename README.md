@@ -73,18 +73,23 @@ withdrawal stays in the archive and leaves search.
 
 ### IPEDS web search pilot
 
-Finder can search the existing 100-campus IPEDS cohort using [Brave Search](https://api-dashboard.search.brave.com/api-reference/web/search/get).
+Finder can search a fixed pilot of 100 IPEDS institutions using [Brave Search](https://api-dashboard.search.brave.com/api-reference/web/search/get).
 Set `BRAVE_SEARCH_API_KEY` in the private process environment or local
 `.env`, then set `BRAVE_SEARCH_LIVE=1` and a positive
 `BRAVE_SEARCH_MONTHLY_BUDGET` amount in USD before running the same refresh.
-Finder reserves $0.005 per query against that UTC-month budget before calling Brave. Missing settings record
-the search source as unsupported without a provider call. Keep the key out of
+Finder reserves $0.005 per query against that UTC-month budget before calling
+Brave. Without those settings, regular calendar discovery continues and Finder
+makes no Brave request. Keep the key out of
 source control, shell arguments, and scheduler logs.
 
 The pilot sends one bounded U.S. web query for each due school and follows at
 most one organizer or campus result. The default per-refresh cap is eight
-queries. Set `BRAVE_SEARCH_MAX_PER_REFRESH` from 1 to 8 to lower the cap. The persisted cohort resumes across invocations and keeps
-Brave checks pending until they succeed. Failed or interrupted calls cool down
+queries. Set `BRAVE_SEARCH_MAX_PER_REFRESH` from 1 to 8 to lower the cap. At
+first use, Finder selects 100 eligible schools deterministically across U.S.
+regions and two- and four-year institutions. It waits to start if there are
+fewer than 100 eligible schools. Progress resumes against the same stored
+roster until all 100 succeed. Completion stops Brave queries, while calendar
+discovery continues to rotate. Failed or interrupted calls cool down
 for six hours before another attempt. Concurrent refreshes reserve each
 eligible campus attempt before calling Brave. Interrupted or failed calls retain
 their budget reservation because the provider may still charge for them. The refresh starts no new Brave

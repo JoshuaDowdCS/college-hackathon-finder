@@ -8,7 +8,7 @@ import { makeInvolveSource } from './adapters/involve.mjs';
 import { makeTribeCalendarSource } from './adapters/tribe-calendar.mjs';
 import { makeCampusIcsSource } from './adapters/campus-ical.mjs';
 import { braveCampusSourceId, makeBraveCampusSearchSource } from './adapters/brave-search.mjs';
-import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, reserveBraveAttempt } from './brave-search-policy.mjs';
+import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot, reserveBraveAttempt } from './brave-search-policy.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
 import { planCampusDiscoveryBatch } from './campus-discovery-state.mjs';
 import { interleaveSourceFamilies, refreshSources } from './discovery-refresh.mjs';
@@ -46,6 +46,8 @@ const braveEnabled = Boolean(braveLiveKey());
 const braveMonthlyLimit = braveEnabled ? braveMonthlyQueryLimit() : null;
 const braveDeadline = Date.now() + 90_000;
 let campusSearchPending = 0;
+let pilotSize = 0;
+let pilotCompletedAt = null;
 const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const { rows } = await db.query(`SELECT id,name,state,institution_type,homepage,latitude,longitude
     FROM research.campuses WHERE dataset_year >= 2025 AND homepage IS NOT NULL`);
@@ -57,6 +59,15 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const health = new Map(healthRows.map(row => [row.id, row]));
   const checkedRecently = new Set(healthRows.filter(row => row.last_attempt && nowMs - new Date(row.last_attempt).getTime() < 20 * 60 * 60 * 1000).map(row => row.id));
   const candidates = listCampusInvolveCandidates(rows);
+  const pilot = braveEnabled ? await loadBravePilot(db, candidates, now) : { campusIds: [], startedAt: null };
+  const pilotIds = new Set(pilot.campusIds);
+  pilotCompletedAt = pilot.completedAt ?? null;
+  pilotSize = pilotIds.size;
+  const searchHealth = campusId => health.get(braveCampusSourceId(campusId));
+  const searchComplete = campusId => {
+    const success = searchHealth(campusId)?.last_success;
+    return success && new Date(success) >= new Date(pilot.startedAt);
+  };
   const configuredCampusIds = new Set(campusCalendars.map(campus => campus.campusId));
   const localistAutoCandidates = candidates.flatMap(campus => {
     if (configuredCampusIds.has(campus.campusId)) return [];
@@ -72,30 +83,27 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       `involve-${campus.campusId}`,
       `tribe-${campus.campusId}`,
       `ics-auto-${campus.campusId}`,
-      braveCampusSourceId(campus.campusId),
+      ...(pilotIds.has(campus.campusId) && !searchComplete(campus.campusId) ? [braveCampusSourceId(campus.campusId)] : []),
       ...localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId).map(candidate => candidate.sourceId),
   ];
-  const { candidates: batchCandidates, startedAt } = await planCampusDiscoveryBatch(db, candidates, health, sourceIdsForCampus, {
+  const { candidates: batchCandidates } = await planCampusDiscoveryBatch(db, candidates, health, sourceIdsForCampus, {
     now,
     limit: campusInvolveBatchSize,
     requiresSuccess: id => id.startsWith('websearch-'),
   });
-  const searchHealth = campus => health.get(braveCampusSourceId(campus.campusId));
-  campusSearchPending = batchCandidates.filter(campus => {
-    const success = searchHealth(campus)?.last_success;
-    return !success || new Date(success) < new Date(startedAt);
-  }).length;
-  const campusSearchSources = batchCandidates.filter(campus =>
-    braveAttemptDue(searchHealth(campus), startedAt, now, { enabled: braveEnabled }),
-  ).sort((a, b) => Number(new Date(searchHealth(a)?.last_attempt ?? 0)) - Number(new Date(searchHealth(b)?.last_attempt ?? 0)))
+  const pilotCampuses = pilotCompletedAt ? [] : candidates.filter(campus => pilotIds.has(campus.campusId));
+  campusSearchPending = pilotCompletedAt ? 0 : pilot.campusIds.filter(id => !searchComplete(id)).length;
+  const campusSearchSources = pilotCampuses.filter(campus =>
+    braveAttemptDue(searchHealth(campus.campusId), pilot.startedAt, now, { enabled: braveEnabled }),
+  ).sort((a, b) => Number(new Date(searchHealth(a.campusId)?.last_attempt ?? 0)) - Number(new Date(searchHealth(b.campusId)?.last_attempt ?? 0)))
     .slice(0, braveMaxPerRefresh()).map(campus => {
       const source = makeBraveCampusSearchSource(campus, { metrics: braveMetrics });
       return {
         ...source,
         async reserveAttempt(db, attemptedAt) {
-          if (braveMetrics.budgetExhausted || (braveEnabled && attemptedAt.getTime() >= braveDeadline)) return null;
-          const reservation = await reserveBraveAttempt(db, source.id, startedAt, attemptedAt, {
-            monthlyLimit: braveMonthlyLimit, activeCohort: true,
+          if (braveMetrics.budgetExhausted || attemptedAt.getTime() >= braveDeadline) return null;
+          const reservation = await reserveBraveAttempt(db, source.id, pilot.startedAt, attemptedAt, {
+            monthlyLimit: braveMonthlyLimit, activePilot: true,
           });
           if (reservation === braveBudgetExhausted) {
             braveMetrics.budgetExhausted = true;
@@ -168,7 +176,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       })];
     } catch { return []; }
   });
-  return refreshSources(db, interleaveSourceFamilies([
+  const refreshed = await refreshSources(db, interleaveSourceFamilies([
     sources,
     involveSources,
     tribeSources,
@@ -176,15 +184,21 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     campusIcsSources,
     campusSearchSources,
   ]));
+  if (pilotSize && !pilotCompletedAt) pilotCompletedAt = await completeBravePilot(db);
+  return refreshed;
 });
 const checksCompleted = result.sources.filter(source => source.source.startsWith('websearch-') && source.status === 'ok').length;
 console.log(JSON.stringify({
   ...result,
   webSearch: {
     enabled: braveEnabled,
+    pilotSize,
+    completedAt: pilotCompletedAt,
+    status: !braveEnabled ? 'disabled' : pilotCompletedAt ? 'complete' :
+      !pilotSize ? 'waiting-for-schools' : braveMetrics.budgetExhausted ? 'budget-exhausted' : 'in-progress',
     ...braveMetrics,
     checksCompleted,
-    checksPending: Math.max(0, campusSearchPending - checksCompleted),
+    checksPending: pilotCompletedAt ? 0 : Math.max(0, campusSearchPending - checksCompleted),
     estimatedCostUsd: Number((braveMetrics.queries * braveRequestPriceUsd).toFixed(3)),
   },
 }));
