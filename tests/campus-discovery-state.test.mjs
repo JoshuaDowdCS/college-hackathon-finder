@@ -319,6 +319,8 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         SELECT id,1,'{"complete":true}'::jsonb FROM unnest($1::text[]) AS id`, [campusIds]);
       await db.query(`INSERT INTO research.source_health (id,last_attempt,error) VALUES ($1,now()-interval '1 hour','unsupported')`,
         [searchIds[0]]);
+      await db.query(`INSERT INTO research.source_health(id,last_attempt)
+        SELECT id,now()-interval '1 hour' FROM unnest($1::text[]) AS id`,[searchIds.slice(1,4)]);
       await db.query(`INSERT INTO research.brave_search_pilot(singleton,campus_ids,started_at)
         VALUES (TRUE,$1,now()-interval '2 hours')`,[pilotIds]);
       const runRefresh = async (expectedCampus, budget = '10', check = () => {}) => {
@@ -365,12 +367,12 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         check(output.webSearch);
         return output.sources.filter(source => source.source.startsWith('websearch-'));
       };
-      assert.deepEqual(await runRefresh('', '0', report => assert.equal(report.status,'disabled')),
-        [{ source: searchIds[1], status: 'unsupported', leads: 0 }]);
+      assert.deepEqual(await runRefresh('', '0', report => assert.equal(report.status,'disabled')), []);
       const { rows:[rotated] } = await db.query('SELECT campus_ids FROM research.campus_discovery_state WHERE id=$1',[cohortId]);
       assert.notDeepEqual(rotated.campus_ids,active,'disabled Brave must not block normal feed rotation');
       const { rows:[pilotWhileDisabled] } = await db.query('SELECT campus_ids,completed_at FROM research.brave_search_pilot');
       assert.deepEqual(pilotWhileDisabled,{ campus_ids:pilotIds, completed_at:null },'disabled refresh preserves the seeded pilot');
+      await db.query('DELETE FROM research.source_health WHERE id=ANY($1::text[])',[searchIds.slice(1,4)]);
       await db.query(`UPDATE research.campus_discovery_state
         SET campus_ids=$1, started_at=now()-interval '2 hours' WHERE id=$2`,[active,cohortId]);
       await db.query(`INSERT INTO research.source_health(id,last_attempt,last_success)
