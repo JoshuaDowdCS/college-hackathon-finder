@@ -174,20 +174,17 @@ test('Brave refresh cap defaults to eight and cannot be raised above eight', () 
   assert.equal(braveMonthlyQueryLimit({ BRAVE_SEARCH_MONTHLY_BUDGET: '0.50' }), 100);
 });
 
-test('a failed or unconfigured web search cannot complete a cohort', () => {
+test('web search retries failures and unconfigured attempts but skips successful campuses', () => {
   const startedAt = new Date('2026-12-01T00:00:00Z');
   const attempted = new Date('2026-12-01T01:00:00Z');
-  const campuses = [{ campusId: '980100' }];
-  const search = 'websearch-980100';
-  const health = new Map([[search, { last_attempt: attempted, error: 'unsupported' }]]);
-  assert.equal(cohortProvidersAttempted(campuses, health, () => [search], startedAt, () => true), false);
-  assert.equal(braveAttemptDue(health.get(search), startedAt, attempted, { enabled: false }), false);
-  assert.equal(braveAttemptDue(health.get(search), startedAt, attempted, { enabled: true }), true);
-  health.get(search).error = 'Brave Search HTTP 503';
-  assert.equal(braveAttemptDue(health.get(search), startedAt, attempted, { enabled: true }), false);
-  assert.equal(braveAttemptDue(health.get(search), startedAt, new Date('2026-12-01T07:00:00Z'), { enabled: true }), true);
-  health.get(search).last_success = attempted;
-  assert.equal(cohortProvidersAttempted(campuses, health, () => [search], startedAt, () => true), true);
+  const health = { last_attempt: attempted, error: 'unsupported' };
+  assert.equal(braveAttemptDue(health, startedAt, attempted, { enabled: false }), false);
+  assert.equal(braveAttemptDue(health, startedAt, attempted, { enabled: true }), true);
+  health.error = 'Brave Search HTTP 503';
+  assert.equal(braveAttemptDue(health, startedAt, attempted, { enabled: true }), false);
+  assert.equal(braveAttemptDue(health, startedAt, new Date('2026-12-01T07:00:00Z'), { enabled: true }), true);
+  health.last_success = attempted;
+  assert.equal(braveAttemptDue(health, startedAt, new Date('2026-12-02T00:00:00Z'), { enabled: true }), false);
 });
 
 test('overlapping Brave reservations commit once per cohort and survive a missing result', { skip: !connection }, async () => {
@@ -383,8 +380,19 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         campus_id: pending, status: 'unresolved', source_url: 'https://fixture-hacks.example.org/#edition',
         details: { searchResultTitle: 'Fixture Hacks', searchDescription: '', eventFragment:'#edition', organizerCandidate: 'https://fixture-hacks.example.org/#edition' }, discovery_source_id: searchIds[1],
       }]);
-      assert.deepEqual(await runRefresh('', '0.005'),
-        [{ source: searchIds[2], status: 'superseded', leads: 0 }], 'monthly cap blocks any further provider request');
+      await db.query(`UPDATE research.campus_discovery_state SET started_at=now()-interval '25 hours' WHERE id=$1`,[cohortId]);
+      assert.deepEqual(await runRefresh('', '0.005', report => {
+        assert.equal(report.status,'budget-exhausted');
+        assert.equal(report.checksPending,3);
+      }), [{ source: searchIds[2], status: 'superseded', leads: 0 }], 'monthly cap blocks any further provider request');
+      const { rows:[rotatedDuringExhaustion] } = await db.query(
+        'SELECT campus_ids FROM research.campus_discovery_state WHERE id=$1',[cohortId],
+      );
+      assert.notDeepEqual(rotatedDuringExhaustion.campus_ids,active,
+        'an exhausted Brave pilot must not block an eligible feed rotation');
+      assert.ok(rotatedDuringExhaustion.campus_ids.includes(outside));
+      const { rows:[pilotDuringExhaustion] } = await db.query('SELECT campus_ids,completed_at FROM research.brave_search_pilot');
+      assert.deepEqual(pilotDuringExhaustion,{ campus_ids:pilotIds, completed_at:null });
       assert.deepEqual(await runRefresh(deferred),
         [{ source: searchIds[2], status: 'ok', leads: 1, withdrawn: 0 }]);
       assert.deepEqual(await runRefresh('', '0'), []);
@@ -398,7 +406,7 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         assert.equal(report.checksPending,0);
       }), [{ source: searchIds[0], status: 'ok', leads: 1, withdrawn: 0 }]);
       const { rows: [cohort] } = await db.query('SELECT campus_ids FROM research.campus_discovery_state WHERE id=$1', [cohortId]);
-      assert.deepEqual(cohort.campus_ids, active);
+      assert.deepEqual(cohort.campus_ids, rotatedDuringExhaustion.campus_ids);
       await db.query(`UPDATE research.campus_discovery_state SET started_at=now()-interval '25 hours' WHERE id=$1`,[cohortId]);
       assert.deepEqual(await runRefresh('', '10', report => assert.equal(report.status,'complete')), []);
       const { rows:[pilot] } = await db.query('SELECT campus_ids,completed_at FROM research.brave_search_pilot');

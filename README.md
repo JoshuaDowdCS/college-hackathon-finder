@@ -88,8 +88,9 @@ queries. Set `BRAVE_SEARCH_MAX_PER_REFRESH` from 1 to 8 to lower the cap. At
 first use, Finder selects 100 eligible schools deterministically across U.S.
 regions and two- and four-year institutions. It waits to start if there are
 fewer than 100 eligible schools. Progress resumes against the same stored
-roster until all 100 succeed. Completion stops Brave queries, while calendar
-discovery continues to rotate. Failed or interrupted calls cool down
+roster until all 100 succeed. Calendar discovery rotates independently,
+including when Brave is disabled, stalled, or out of budget. Completion stops
+Brave queries. Failed or interrupted calls cool down
 for six hours before another attempt. Concurrent refreshes reserve each
 eligible campus attempt before calling Brave. Interrupted or failed calls retain
 their budget reservation because the provider may still charge for them. The refresh starts no new Brave

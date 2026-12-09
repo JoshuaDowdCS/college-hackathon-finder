@@ -10,7 +10,7 @@ import { makeCampusIcsSource } from './adapters/campus-ical.mjs';
 import { braveCampusSourceId, makeBraveCampusSearchSource } from './adapters/brave-search.mjs';
 import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot, reserveBraveAttempt } from './brave-search-policy.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
-import { planCampusDiscoveryBatch } from './campus-discovery-state.mjs';
+import { planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
 import { interleaveSourceFamilies, refreshSources } from './discovery-refresh.mjs';
 
 const campusCalendars = [
@@ -83,13 +83,11 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       `involve-${campus.campusId}`,
       `tribe-${campus.campusId}`,
       `ics-auto-${campus.campusId}`,
-      ...(pilotIds.has(campus.campusId) && !searchComplete(campus.campusId) ? [braveCampusSourceId(campus.campusId)] : []),
       ...localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId).map(candidate => candidate.sourceId),
   ];
-  const { candidates: batchCandidates } = await planCampusDiscoveryBatch(db, candidates, health, sourceIdsForCampus, {
+  const batchCandidates = await planCampusDiscoveryCohort(db, candidates, health, sourceIdsForCampus, {
     now,
     limit: campusInvolveBatchSize,
-    requiresSuccess: id => id.startsWith('websearch-'),
   });
   const pilotCampuses = pilotCompletedAt ? [] : candidates.filter(campus => pilotIds.has(campus.campusId));
   campusSearchPending = pilotCompletedAt ? 0 : pilot.campusIds.filter(id => !searchComplete(id)).length;
