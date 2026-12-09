@@ -60,8 +60,11 @@ export function selectLiveWhaleRequestBatch(campuses, progressByCampus, health, 
   if (!Array.isArray(campuses) || !Number.isSafeInteger(limit) || limit < 1 || limit > 64) {
     throw new TypeError('Invalid LiveWhale request batch');
   }
-  return campuses.filter(campus => !liveWhaleComplete(progressByCampus, campus.campusId) ||
-      !checkedRecently.has(`livewhale-${campus.campusId}`))
+  return campuses.filter(campus => {
+    const id = `livewhale-${campus.campusId}`;
+    const coolingDownAfterFailure = Boolean(health.get(id)?.error) && checkedRecently.has(id);
+    return !coolingDownAfterFailure && (!liveWhaleComplete(progressByCampus, campus.campusId) || !checkedRecently.has(id));
+  })
     .sort((a, b) => {
       const attempted = campus => {
         const value = health.get(`livewhale-${campus.campusId}`)?.last_attempt;
