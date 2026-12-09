@@ -77,6 +77,17 @@ Finder can search a fixed pilot of 100 IPEDS institutions using [Brave Search](h
 Set `BRAVE_SEARCH_API_KEY` in the private process environment or local
 `.env`, then set `BRAVE_SEARCH_LIVE=1` and a positive
 `BRAVE_SEARCH_MONTHLY_BUDGET` amount in USD before running the same refresh.
+Persistent search-derived leads also require
+`BRAVE_SEARCH_RETENTION_AUTHORIZED=1`. Set that only after obtaining written
+authorization from Brave that covers both deriving Finder lead records from
+Search Results and persisting those derived fields. The
+[current Search API terms](https://api-dashboard.search.brave.com/terms-of-service)
+prohibit storing, caching, or creating a database of Search Results beyond
+transient storage required to operate the application, and prohibit creating
+derivative works of Search Results. Finder's research leads are persistent and
+include fields derived from those results, so the key, live switch, and budget
+alone do not enable Brave. Without the retention authorization setting, refresh
+records the source as unsupported and makes no Brave request or lead write.
 Finder reserves $0.005 per query against that UTC-month budget before calling
 Brave. Without those settings, regular calendar discovery continues and Finder
 makes no Brave request. Keep the key out of

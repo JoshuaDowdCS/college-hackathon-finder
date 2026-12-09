@@ -16,9 +16,10 @@ const hit = (url, title = 'Fixture Hacks', extra = {}) => ({ url, title, ...extr
 const result = (...results) => ({ web: { results } });
 const resultDetails = (url, extra = {}) => ({ searchResultTitle: 'Fixture Hacks', searchDescription: '', organizerCandidate: url, ...extra });
 
-function setEnv(t, { key, live, budget } = {}) {
+function setEnv(t, { key, live, budget, retentionAuthorized } = {}) {
   for (const [name, value] of Object.entries({
     BRAVE_SEARCH_API_KEY: key, BRAVE_SEARCH_LIVE: live, BRAVE_SEARCH_MONTHLY_BUDGET: budget,
+    BRAVE_SEARCH_RETENTION_AUTHORIZED: retentionAuthorized,
   })) {
     const previous = process.env[name];
     t.after(() => {
@@ -68,6 +69,7 @@ function pilotDb() {
 for (const [label, env] of [
   ['missing API key', { live: '1', budget: '10' }],
   ['missing positive budget', { key: 'synthetic-only', live: '1' }],
+  ['missing written retention approval', { key: 'synthetic-only', live: '1', budget: '10', retentionAuthorized: '' }],
 ]) {
   test(`disabled refresh persists the pilot and records unsupported sources with ${label}`, async t => {
     setEnv(t, env);
@@ -285,7 +287,7 @@ test('picker bounds inputs, normalizes duplicates and ranks school sites before 
 });
 
 test('only the configured API request receives the token and a single bounded U.S. query', async t => {
-  setEnv(t, { key: 'synthetic-only', live: '1', budget: '0.50' });
+  setEnv(t, { key: 'synthetic-only', live: '1', budget: '0.50', retentionAuthorized: '1' });
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url.origin + url.pathname, 'https://api.search.brave.com/res/v1/web/search');
     assert.deepEqual(Object.fromEntries(url.searchParams), {
@@ -310,7 +312,7 @@ test('only the configured API request receives the token and a single bounded U.
 
 for (const status of [401, 429, 503]) {
   test(`HTTP ${status} records a failure without retrying or following a page`, async t => {
-    setEnv(t, { key: 'synthetic-only', live: '1', budget: '10' });
+    setEnv(t, { key: 'synthetic-only', live: '1', budget: '10', retentionAuthorized: '1' });
     const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('Do not log me', { status }));
     const fetchPage = t.mock.fn(async () => '');
     const source = makeBraveCampusSearchSource(campus, { fetchPage });
@@ -339,7 +341,7 @@ test('an empty search is supported, but a malformed results payload fails', asyn
 });
 
 test('Brave quotes school names and keeps punctuation inside the query parameter', async t => {
-  setEnv(t, { key: 'synthetic-only', live: '1', budget: '10' });
+  setEnv(t, { key: 'synthetic-only', live: '1', budget: '10', retentionAuthorized: '1' });
   const fetch = t.mock.method(globalThis, 'fetch', async (url) => {
     assert.equal(url.searchParams.get('q'), String.raw`"College & Technical \"North\"" hackathon`);
     assert.equal(url.searchParams.get('country'), 'US');
@@ -352,7 +354,7 @@ test('Brave quotes school names and keeps punctuation inside the query parameter
 });
 
 test('Brave bounds response bytes and never follows a page when the response exceeds the cap', async t => {
-  setEnv(t, { key: 'synthetic-only', live: '1', budget: '10' });
+  setEnv(t, { key: 'synthetic-only', live: '1', budget: '10', retentionAuthorized: '1' });
   t.mock.method(globalThis, 'fetch', async () => new Response('a'.repeat(256_001)));
   const fetchPage = t.mock.fn();
   const metrics = { queries: 0, pageRequests: 0, pageFailures: 0 };
