@@ -81,9 +81,11 @@ function sectionRows(lines, section, { required = false, skipInvalid = false, ye
       const row = line.split(/(?<!\\)\|/).map(column => column.trim());
       if (row.length !== 6 || row[0] || row[5]) throw new Error('Invalid MLH Markdown event row');
       const [, link, date, location, format] = row;
-      const event = /^\[(.*)\]\((https:\/\/www\.mlh\.com\/events\/([a-z0-9][a-z0-9_-]{0,99}))\.md\)$/.exec(link);
+      const event = /^\[(.*)\]\((https:\/\/www\.mlh\.com\/events\/([a-z0-9][a-z0-9_-]{0,99})\.md|https:\/\/events\.mlh\.io\/events\/([a-z0-9][a-z0-9_-]{0,99}))\)$/.exec(link);
       if (!event) throw new Error('Invalid MLH event link');
-      const [, label, url, slug] = event;
+      const [, label, eventLink, seasonSlug, hostedSlug] = event;
+      const slug = seasonSlug ?? hostedSlug;
+      const url = seasonSlug ? eventLink.slice(0, -3) : eventLink;
       const title = label.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^`_{|}~])/g, '$1').trim();
       const dates = dateRange(date);
       if (!title || title.length > 160 || location.length > 200 || format.length > 40) {
