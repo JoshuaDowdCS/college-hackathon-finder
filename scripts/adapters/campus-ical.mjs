@@ -752,9 +752,10 @@ export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl },
       if (!name) throw new Error('Malformed campus event markup');
       const attrs = attributes(raw);
       const itemtype = (attrs.get('itemtype') ?? '').trim().split(/\s+/).filter(Boolean);
-      const isEvent = attrs.has('itemscope') && itemtype.some(type => schemaItemtype(type, 'Event'));
+      const isHackathon = attrs.has('itemscope') && itemtype.some(type => schemaItemtype(type, 'Hackathon'));
+      const isEvent = attrs.has('itemscope') && (isHackathon || itemtype.some(type => schemaItemtype(type, 'Event')));
       const insideScope = stack.some(parent => parent.scope || parent.nestedScope);
-      const scope = isEvent && !insideScope ? { props: [] } : null;
+      const scope = isEvent && !insideScope ? { props: [], isHackathon } : null;
       const node = { name, attrs, scope, placeScope: null, nestedScope: attrs.has('itemscope') && insideScope, skipText: ['script', 'style'].includes(name) || stack.some(parent => parent.skipText) };
       if (scope && scopes.length >= 100) throw new Error('Campus event count limit exceeded');
       const owner = [...stack].reverse().find(parent => parent.scope)?.scope;
@@ -804,7 +805,7 @@ export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl },
     const first = property => scope.props.find(item => item.property === property);
     const title = (first('name')?.value || first('name')?.text || '').trim().slice(0, 161);
     const startsOn = schemaDate(first('startDate')?.value || first('startDate')?.text, timeZone);
-    if (!title || title.length > 160 || !titleMatch.test(title) || supportTitle.test(title) || !startsOn || startsOn < today || startsOn >= through) continue;
+    if (!title || title.length > 160 || (!scope.isHackathon && !titleMatch.test(title)) || supportTitle.test(title) || !startsOn || startsOn < today || startsOn >= through) continue;
     const status = (first('eventStatus')?.value || first('eventStatus')?.text || '').split(/[\/#]/).at(-1).toLowerCase();
     const candidate = first('url')?.value || first('url')?.text || '';
     const eventUrl = candidate ? pageEventUrl(candidate, sourceUrl) : sourceUrl;
