@@ -110,11 +110,20 @@ test('Involve descriptions qualify generic event titles from bounded visible eve
       requests.push(url);
       return JSON.stringify(url.endsWith('/app/campus') ? sampleCampus : [
         event({ eventName: 'Spring Innovation Challenge', description: '<p>Join student teams for a 24-hour hackathon competition. Register to build projects and win prizes.</p>' }),
+        event({ eventNoSqlId: 'a76d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Annual Student Build Day', description: '<p>Our hackathon, now in its fifth year, welcomes student teams to build projects.</p>' }),
+        event({ eventNoSqlId: 'a77d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Collaborative Build Weekend', description: '<p>Join our hackathon, including a panel about hackathons.</p>' }),
+        event({ eventNoSqlId: 'a86d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Spring Technology Week', description: '<p>The hackathon is scheduled for April 5, and registration opens next week.</p>' }),
+        event({ eventNoSqlId: 'a96d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus Lecture Series', description: '<p>A hackathon was scheduled for April 5 last year; join our unrelated campus lecture.</p>' }),
+        event({ eventNoSqlId: 'aa6d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Innovation Forum', description: '<p>Our panel about hackathons is scheduled for April 5.</p>' }),
+        event({ eventNoSqlId: 'ab6d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus Events', description: '<p>Our hackathon panel is scheduled for April 5.</p>' }),
         event({ eventNoSqlId: 'f16d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Weekend Build Meetup', description: '<p>Join our hackathon and build projects this weekend.</p>' }),
         event({ eventNoSqlId: 'f26d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Student Project Competition', description: '<p>Students compete in hackathons and build projects.</p>' }),
         event({ eventNoSqlId: 'd16d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus History Talk', description: '<p>Our speaker once competed in a hackathon before beginning this unrelated lecture series.</p>' }),
         event({ eventNoSqlId: 'a16d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Hackathon History Lecture', description: '<p>A lecture on the history of hackathons and how they began.</p>' }),
         event({ eventNoSqlId: 'a36d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'History of Hackathons', description: '<p>Explore the history of hackathons.</p>' }),
+        event({ eventNoSqlId: 'a46d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus Dance Showcase', description: '<p>Learn about a hackathon held last year. Register for this unrelated dance showcase.</p>' }),
+        event({ eventNoSqlId: 'a66d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Campus Poetry Reading', description: '<p>I participated in a hackathon in college, and register now for this unrelated poetry reading.</p>' }),
+        event({ eventNoSqlId: 'a56d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Student Opportunities', description: '<p>Information session: register to learn about our hackathon competition.</p>' }),
         event({ eventNoSqlId: 'a26d115c-321e-4f36-bbe6-96b4ac055d33', eventName: 'Research Symposium', description: '<!-- this comment has > characters and says hackathon competition student teams --><p>Explore current research presentations.</p>' }),
         event({ eventNoSqlId: 'aaf27b96-c6db-4eac-9b9b-b2a515f55411', eventName: 'Campus Film Night', description: '<p>A relaxed movie night for all students.</p><script>hackathon competition student teams</script><style>.hackathon { display: block }</style>' }),
         event({ eventNoSqlId: 'baf27b96-c6db-4eac-9b9b-b2a515f55411', eventName: 'Campus Art Show', description: '<p title="hackathon competition student teams">View student artwork and meet the artists.</p>' }),
@@ -128,6 +137,9 @@ test('Involve descriptions qualify generic event titles from bounded visible eve
   assert.deepEqual(requests, [`${api}app/campus`, `${api}events`]);
   assert.deepEqual(result.leads.map(lead => lead.title), [
     'Spring Innovation Challenge',
+    'Annual Student Build Day',
+    'Collaborative Build Weekend',
+    'Spring Technology Week',
     'Weekend Build Meetup',
     'Student Project Competition',
     'Hackathon for Students',

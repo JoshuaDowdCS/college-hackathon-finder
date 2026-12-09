@@ -41,9 +41,13 @@ const hackathonTitle = /\b(?:hacks?|hack[\s-]*(?:athons?|fests?|days?)|data[\s-]
 const supportingTitle = /\b(?:info(?:rmation)? session|orientation|workshop|application (?:launch|deadline|window)|applications? (?:open|close)|interest (?:form|meeting)|q\s*&\s*a|(?:history|retrospective)\s+of\s+hackathons?|hackathon\s+(?:history|retrospective))\b/i;
 const movedTitle = /^\[?(?:canceled|cancelled|postponed)\b/i;
 const descriptionHackathon = /\b(?:hack\s*athons?|hack\s*fests?|hack\s*days?|datathons?|buildathons?|makeathons?|codefests?)\b/i;
-const positiveParticipation = /\b(?:join|attend|participate|participation|compete|competition|register|registration|build|create|submit|submissions?|prizes?|awards?|upcoming|this\s+(?:year|weekend|month)|will\s+(?:join|compete|build|create|submit|participate)|come\s+and\s+(?:join|compete|build|create|participate))\b/i;
+const positiveParticipation = /\b(?:join|attend|participate|participation|compete|competition|register|registration|build|create|submit|submissions?|prizes?|awards?|upcoming|this\s+(?:year|weekend|month)|(?:is|are)\s+scheduled\s+(?:for|on)|will\s+be\s+(?:held|scheduled|taking\s+place)|will\s+(?:join|compete|build|create|submit|participate)|come\s+and\s+(?:join|compete|build|create|participate))\b/i;
 const teamCompetition = /\b(?:student|students|team|teams|participant|participants)\b.{0,100}\b(?:competition|challenge|contest|hack\s*athons?|hack\s*fests?|hack\s*days?)\b|\b(?:competition|challenge|contest|hack\s*athons?|hack\s*fests?|hack\s*days?)\b.{0,100}\b(?:student|students|team|teams|participant|participants)\b/i;
 const retrospectiveContext = /\b(?:history|historical|retrospective)\s+(?:of|about)\s+(?:the\s+)?hack\s*athons?\b|\bhack\s*athons?\s+(?:history|historical|retrospective)\b/i;
+const supportingDescription = /\b(?:info(?:rmation)?\s+session|orientation|workshop|applications?\s+(?:open|close|deadline|window)|application\s+(?:launch|deadline|window)|interest\s+(?:form|meeting)|q\s*&\s*a)\b/i;
+const topicDiscussionLead = /\b(?:panel|talk|lecture|discussion|seminar|webinar)\b.{0,60}\b(?:about|on|regarding|concerning)\b.{0,60}\b(?<topic>hack\s*athons?)\b/i;
+const topicDiscussionTail = /\b(?:about|on|regarding|concerning)\s+(?<topic>hack\s*athons?)\b.{0,60}\b(?:panel|talk|lecture|discussion|seminar|webinar)\b/i;
+const hackathonDiscussionCompound = /\bhack\s*athons?\s+(?:panel|talk|lecture|discussion|seminar|webinar)\b|\b(?:panel|talk|lecture|discussion|seminar|webinar)\s+hack\s*athons?\b/i;
 
 function descriptionText(description) {
   if (typeof description !== 'string' || description.length > descriptionMaxRawLength) return '';
@@ -104,9 +108,22 @@ function descriptionText(description) {
 
 function descriptionQualifies(description) {
   const text = descriptionText(description);
-  if (!text || !descriptionHackathon.test(text) || retrospectiveContext.test(text)) return false;
-  // A bare mention (for example, an unrelated event's retrospective) is not enough.
-  return positiveParticipation.test(text) || teamCompetition.test(text);
+  if (!text) return false;
+  // Keep the hackathon reference, event context, and exclusions together so
+  // unrelated sentences in one description cannot qualify each other.
+  return text.split(/[.!?;\n]+|,\s*\b(?:and|but|or)\b/i).some(clause => descriptionHackathon.test(clause) &&
+    !retrospectiveContext.test(clause) && !supportingDescription.test(clause) &&
+    !hackathonDiscussionCompound.test(clause) && !isTopicDiscussion(clause) &&
+    (positiveParticipation.test(clause) || teamCompetition.test(clause)));
+}
+
+function isTopicDiscussion(clause) {
+  const firstHackathon = /\bhack\s*athons?\b/i.exec(clause);
+  if (!firstHackathon) return false;
+  const discussion = topicDiscussionLead.exec(clause) ?? topicDiscussionTail.exec(clause);
+  if (!discussion) return false;
+  const topicIndex = discussion.index + discussion[0].indexOf(discussion.groups.topic);
+  return topicIndex === firstHackathon.index;
 }
 
 function normalizedName(value) {
