@@ -40,8 +40,8 @@ function response(events = [], current = 1, nextPage = null) {
   return JSON.stringify({ events, page: { current, next_page: nextPage } });
 }
 
-function responseV22(events = [], current = 1, total = events.length) {
-  return JSON.stringify({ events, page: { current, size: events.length, total } });
+function responseV22(events = [], current = 1, total = events.length, totalItems) {
+  return JSON.stringify({ events, page: { current, size: events.length, total, ...(totalItems === undefined ? {} : { total_items: totalItems }) } });
 }
 
 test('Localist retains the calendar event, external organizer and local occurrence dates as a lead', () => {
@@ -175,6 +175,7 @@ test('Localist searches the documented endpoint, follows pagination and deduplic
     assert.equal(request.searchParams.get('end'), '2028-01-01');
     assert.equal(request.searchParams.get('distinct'), 'true');
     assert.equal(request.searchParams.get('all_custom_fields'), 'true');
+    if (request.searchParams.get('start') === '2026-01-01') return new Response(response([]));
     return new Response(response([listing()], page, page === 1 ? 2 : null));
   });
   const adapter = makeLocalistSource(source, { terms: ['hackathon'] });
@@ -182,7 +183,70 @@ test('Localist searches the documented endpoint, follows pagination and deduplic
   const { leads, withdrawnIds } = await adapter.fetchLeads(new Date('2027-01-02T01:00:00Z'));
   assert.equal(leads.length, 1);
   assert.deepEqual(withdrawnIds, []);
-  assert.deepEqual(pages, [1, 2]);
+  assert.deepEqual(pages, [1, 2, 1]);
+});
+
+test('Localist uses a spare page to find prior-year leads when the coming year has none', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    requests.push(request);
+    if (request.searchParams.get('start') === '2026-01-01') {
+      return new Response(response([listing({}, { start: '2026-04-05', end: null, all_day: true })]));
+    }
+    return new Response(response([]));
+  });
+  const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] })
+    .fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.deepEqual(requests.map(request => [request.searchParams.get('start'), request.searchParams.get('end')]), [
+    ['2027-01-01', '2028-01-01'], ['2026-01-01', '2027-01-01'],
+  ]);
+  assert.deepEqual(leads.map(lead => [lead.id, lead.details.startsOn]), [['campus-fixture-51811580689261', '2026-04-05']]);
+});
+
+test('Localist uses one optional extra page for prior-year leads after coming-year leads', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    requests.push(request);
+    if (request.searchParams.get('start') === '2026-01-01') {
+      return new Response(response([listing({ id: 72 }, { start: '2026-04-05', end: null, all_day: true })]));
+    }
+    return new Response(response([listing({ id: 71 })]));
+  });
+  const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] })
+    .fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.equal(requests.length, 2);
+  assert.deepEqual(leads.map(lead => [lead.id, lead.details.startsOn]), [
+    ['campus-fixture-71', '2027-01-02'], ['campus-fixture-72', '2026-04-05'],
+  ]);
+});
+
+test('Localist keeps coming-year leads when the optional prior-year page fails', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    requests.push(request);
+    if (request.searchParams.get('start') === '2026-01-01') throw new Error('HTTP 503');
+    return new Response(response([listing({ id: 73 })]));
+  });
+  const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] })
+    .fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.equal(requests.length, 2);
+  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-73']);
+});
+
+test('Localist keeps a leap-day prior interval within the provider one-year limit', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    requests.push(request);
+    return new Response(response([]));
+  });
+  await makeLocalistSource(source, { terms: ['hackathon'] }).fetchLeads(new Date('2028-02-29T12:00:00Z'));
+  assert.deepEqual(requests.map(request => [request.searchParams.get('start'), request.searchParams.get('end')]), [
+    ['2028-02-29', '2029-02-28'], ['2027-03-01', '2028-02-29'],
+  ]);
 });
 
 test('Localist searches a narrow term vocabulary within one shared three-page cap', async t => {
@@ -191,7 +255,7 @@ test('Localist searches a narrow term vocabulary within one shared three-page ca
     const request = new URL(value);
     const term = request.searchParams.get('search');
     const page = Number(request.searchParams.get('page'));
-    requests.push([term, page]);
+    requests.push([term, request.searchParams.get('start'), page]);
     const rows = term === 'hackathon'
       ? [listing({ id: 11 })]
       : term === 'hackfest'
@@ -204,7 +268,9 @@ test('Localist searches a narrow term vocabulary within one shared three-page ca
     makeLocalistSource(source).fetchLeads(new Date('2027-01-02T01:00:00Z')),
     /Localist page limit exceeded/,
   );
-  assert.deepEqual(requests, [['hackathon', 1], ['hackathon', 2], ['hackathon', 3]]);
+  assert.deepEqual(requests, [
+    ['hackathon', '2027-01-01', 1], ['hackathon', '2027-01-01', 2], ['hackathon', '2027-01-01', 3],
+  ]);
   assert.equal(requests.length, 3);
 });
 
@@ -214,12 +280,14 @@ test('Localist completes a three-page primary query before using lower-priority 
     const request = new URL(value);
     const term = request.searchParams.get('search');
     const page = Number(request.searchParams.get('page'));
-    requests.push([term, page]);
+    requests.push([term, request.searchParams.get('start'), page]);
     return new Response(response([listing({ id: 20 + page })], page, page < 3 ? page + 1 : null));
   });
   const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] })
     .fetchLeads(new Date('2027-01-02T01:00:00Z'));
-  assert.deepEqual(requests, [['hackathon', 1], ['hackathon', 2], ['hackathon', 3]]);
+  assert.deepEqual(requests, [
+    ['hackathon', '2027-01-01', 1], ['hackathon', '2027-01-01', 2], ['hackathon', '2027-01-01', 3],
+  ]);
   assert.deepEqual(leads.map(lead => lead.id), [
     'campus-fixture-21', 'campus-fixture-22', 'campus-fixture-23',
   ]);
@@ -231,7 +299,7 @@ test('Localist retains complete primary results when an optional term exceeds le
     const request = new URL(value);
     const term = request.searchParams.get('search');
     const page = Number(request.searchParams.get('page'));
-    requests.push([term, page]);
+    requests.push([term, request.searchParams.get('start'), page]);
     if (term === 'hackathon') return new Response(response([listing({ id: 31 })]));
     return new Response(response([
       listing({ id: 32, title: 'Build Hackfest' }),
@@ -239,7 +307,9 @@ test('Localist retains complete primary results when an optional term exceeds le
     ], page, page + 1));
   });
   const { leads, withdrawnIds } = await makeLocalistSource(source).fetchLeads(new Date('2027-01-02T01:00:00Z'));
-  assert.deepEqual(requests, [['hackathon', 1], ['hackfest', 1], ['hackfest', 2]]);
+  assert.deepEqual(requests, [
+    ['hackathon', '2027-01-01', 1], ['hackathon', '2026-01-01', 1], ['hackfest', '2027-01-01', 1],
+  ]);
   assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-31']);
   assert.deepEqual(withdrawnIds, []);
 });
@@ -249,9 +319,12 @@ test('Localist merges all queried terms, deduplicates events, and lets cancellat
   t.mock.method(globalThis, 'fetch', async value => {
     const request = new URL(value);
     const term = request.searchParams.get('search');
-    requests.push([term, Number(request.searchParams.get('page'))]);
-    const rows = term === 'hackathon'
-      ? [listing({ id: 11 })]
+    const start = request.searchParams.get('start');
+    requests.push([term, start, Number(request.searchParams.get('page'))]);
+    const rows = term === 'hackathon' && start === '2026-01-01'
+      ? [listing({ id: 11, status: 'canceled' })]
+      : term === 'hackathon'
+        ? [listing({ id: 11 })]
       : term === 'hackfest'
         ? [listing({ id: 11 }), listing({ id: 12, title: 'Build Hackfest' })]
         : [listing({ id: 11, status: 'canceled' }), listing({ id: 13, title: 'Campus Hackday' })];
@@ -259,8 +332,10 @@ test('Localist merges all queried terms, deduplicates events, and lets cancellat
   });
 
   const { leads, withdrawnIds } = await makeLocalistSource(source).fetchLeads(new Date('2027-01-02T01:00:00Z'));
-  assert.deepEqual(requests, [['hackathon', 1], ['hackfest', 1], ['hackday', 1]]);
-  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-12', 'campus-fixture-13']);
+  assert.deepEqual(requests, [
+    ['hackathon', '2027-01-01', 1], ['hackathon', '2026-01-01', 1], ['hackfest', '2027-01-01', 1],
+  ]);
+  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-12']);
   assert.deepEqual(withdrawnIds, ['campus-fixture-11']);
 });
 
@@ -272,8 +347,25 @@ test('Localist follows the documented 2.2 size and total pagination metadata', a
     return new Response(responseV22([listing({ id: page })], page, 2));
   });
   const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] }).fetchLeads(new Date('2027-01-02T01:00:00Z'));
-  assert.deepEqual(pages, [1, 2]);
+  assert.deepEqual(pages, [1, 2, 1]);
   assert.equal(leads.length, 2);
+});
+
+test('Localist treats total_items as event count and total as page count', async t => {
+  const pages = [];
+  t.mock.method(globalThis, 'fetch', async value => {
+    const request = new URL(value);
+    const page = Number(request.searchParams.get('page'));
+    pages.push([request.searchParams.get('start'), page]);
+    if (request.searchParams.get('start') === '2026-01-01') return new Response(response([]));
+    return new Response(responseV22(page === 1
+      ? [listing({ id: 81 }), listing({ id: 82 })]
+      : [listing({ id: 83 })], page, 2, 3));
+  });
+  const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] })
+    .fetchLeads(new Date('2027-01-02T01:00:00Z'));
+  assert.deepEqual(pages, [['2027-01-01', 1], ['2027-01-01', 2], ['2026-01-01', 1]]);
+  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-81', 'campus-fixture-82', 'campus-fixture-83']);
 });
 
 test('Localist rejects changing documented totals between pages', async t => {
