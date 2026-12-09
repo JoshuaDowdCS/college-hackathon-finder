@@ -124,6 +124,22 @@ test('TEC calendar retrieves and combines later pages within the fixed cap', asy
   assert.deepEqual(result.leads.map(lead => lead.id), ['tribe-example-1', 'tribe-example-2']);
 });
 
+test('TEC calendar keeps the inclusive final coverage date and excludes the next day', async () => {
+  const source = makeTribeCalendarSource(config, {
+    async fetchSource() {
+      return JSON.stringify({ events: [
+        event({ id: 290, title: 'Final Window Hackathon', start_date: '2028-01-10 09:00:00', end_date: null }),
+        event({ id: 291, title: 'Outside Window Hackathon', start_date: '2028-01-11 09:00:00', end_date: null }),
+      ], total_pages: 1 });
+    },
+  });
+
+  const { leads } = await source.fetchLeads(today);
+  assert.deepEqual(leads.map(lead => [lead.id, lead.details.startsOn]), [
+    ['tribe-example-290', '2028-01-10'],
+  ]);
+});
+
 test('TEC calendar retains ended prior-year editions and queries disjoint date ranges', async () => {
   const requested = [];
   const source = makeTribeCalendarSource(config, {
