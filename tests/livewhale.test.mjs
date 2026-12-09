@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLiveWhalePacer, liveWhaleEventsHost, makeLiveWhaleSource } from '../scripts/adapters/livewhale.mjs';
+import { createLiveWhalePacer, liveWhaleEventsHost, liveWhaleRequestIntervalMs, makeLiveWhaleSource } from '../scripts/adapters/livewhale.mjs';
+import { cohortProvidersAttempted } from '../scripts/campus-discovery-state.mjs';
+import { maskIncompleteLiveWhaleHealth, selectLiveWhaleRequestBatch } from '../scripts/livewhale-state.mjs';
 
 const campus = {
   campusId: '123456', campusName: 'Fixture College', state: 'CA', timeZone: 'America/Los_Angeles',
@@ -19,6 +21,23 @@ function event(overrides = {}) {
     id: 17, title: 'Fixture Hackathon', url: 'https://events.fixture.edu/events/17',
     date_dt: '2027-05-03 10:30:00', ...overrides,
   };
+}
+
+async function runSteps(source, now = new Date('2027-01-01T12:00:00Z'), limit = 20) {
+  let progress = source.progress ?? null;
+  const leads = new Map();
+  const steps = [];
+  for (let index = 0; index < limit; index += 1) {
+    source.setProgress(progress);
+    const result = await source.fetchLeads(now);
+    steps.push(result);
+    for (const lead of result.leads ?? []) leads.set(lead.id, lead);
+    if (result.unsupported) return { ...result, leads: [...leads.values()], steps };
+    const checkpoint = result.liveWhaleProgress;
+    progress = { version: checkpoint.expectedVersion + 1, progress: checkpoint.progress };
+    if (progress.progress.complete) return { leads: [...leads.values()], progress, steps };
+  }
+  throw new Error('LiveWhale test helper exceeded its refresh limit');
 }
 
 test('LiveWhale host is derived only from a valid campus HTTPS .edu domain', () => {
@@ -58,9 +77,10 @@ test('search advances only after an events document and uses the specified term 
       return document(call === 1 ? [] : [event({ id: call, title: call === 2 ? 'Hackfest' : 'Hackday' })]);
     },
   });
-  const result = await source.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+  const result = await runSteps(source);
   assert.deepEqual(requested, ['hackathon', 'hackfest', 'hackday']);
   assert.equal(result.leads.length, 2);
+  assert.equal(result.steps.length, 3, 'each refresh step makes one request before persisting progress');
 });
 
 test('LiveWhale honors the two-page cap and repeats an overflowing range from today', async () => {
@@ -75,7 +95,7 @@ test('LiveWhale honors the two-page cap and repeats an overflowing range from to
       return document([event()], { page: Number(url.searchParams.get('page')), totalPages: 1, totalResults: 1 });
     },
   });
-  const result = await source.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+  const result = await runSteps(source);
   assert.deepEqual(requests.slice(0, 3).map(row => row.page), [1, 2, 1]);
   assert.equal(requests.length, 9, 'each of three terms uses at most two wide-range pages and one fallback page');
   assert.deepEqual(requests.map(row => row.page), [1, 2, 1, 1, 2, 1, 1, 2, 1]);
@@ -120,13 +140,18 @@ test('only same-host HTTPS event URLs become unresolved leads', async () => {
 
 test('missing host and non-LiveWhale responses are unsupported; transport failures stay failures', async () => {
   const missing = makeLiveWhaleSource({ ...campus, homepage: 'https://fixture.com/' });
-  assert.deepEqual(await missing.fetchLeads(), { leads: [], unsupported: true });
+  const missingResult = await missing.fetchLeads();
+  assert.deepEqual(missingResult.leads, []);
+  assert.equal(missingResult.unsupported, true);
   let calls = 0;
   const unsupported = makeLiveWhaleSource(campus, {
     paceRequest: operation => operation(),
     async fetchSource() { calls += 1; return JSON.stringify({ data: [] }); },
   });
-  assert.deepEqual(await unsupported.fetchLeads(), { leads: [], unsupported: true });
+  const unsupportedResult = await unsupported.fetchLeads();
+  assert.deepEqual(unsupportedResult.leads, []);
+  assert.equal(unsupportedResult.unsupported, true);
+  assert.equal(unsupportedResult.liveWhaleProgress.progress.complete, true);
   assert.equal(calls, 1);
   calls = 0;
   const failed = makeLiveWhaleSource(campus, {
@@ -137,10 +162,66 @@ test('missing host and non-LiveWhale responses are unsupported; transport failur
   assert.equal(calls, 1);
 });
 
+test('a failed page retries the same cursor on the next refresh', async () => {
+  const requested = [];
+  let failPageTwo = true;
+  const source = makeLiveWhaleSource(campus, {
+    paceRequest: operation => operation(),
+    async fetchSource(input) {
+      const url = new URL(input);
+      const page = Number(url.searchParams.get('page'));
+      requested.push([url.pathname.match(/\/search\/([^/]+)/)[1], page]);
+      if (page === 2 && failPageTwo) { failPageTwo = false; throw new Error('HTTP 503'); }
+      return document(page === 1 ? [event({ id: 1 })] : [event({ id: 2 })], { page, totalPages: 2, totalResults: 40 });
+    },
+  });
+  const first = await source.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+  let progress = { version: 1, progress: first.liveWhaleProgress.progress };
+  assert.equal(progress.progress.page, 2);
+  source.setProgress(progress);
+  await assert.rejects(source.fetchLeads(new Date('2027-01-01T12:00:00Z')), /HTTP 503/);
+  source.setProgress(progress);
+  const retry = await source.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+  assert.deepEqual(requested, [['hackathon', 1], ['hackathon', 2], ['hackathon', 2]]);
+  assert.equal(retry.liveWhaleProgress.progress.termIndex, 1);
+  assert.deepEqual(retry.leads.map(lead => lead.id), ['livewhale-123456-1', 'livewhale-123456-2']);
+});
+
+test('incomplete progress masks source health so the persisted cohort cannot advance early', () => {
+  const campuses = [{ campusId: '123456' }];
+  const startedAt = new Date('2027-01-01T00:00:00Z');
+  const recentHealth = new Map([['livewhale-123456', { last_attempt: new Date('2027-01-01T01:00:00Z') }]]);
+  const unfinished = new Map([['123456', { progress: { complete: false } }]]);
+  const masked = maskIncompleteLiveWhaleHealth(recentHealth, campuses, unfinished);
+  assert.equal(cohortProvidersAttempted(campuses, masked, campus => [`livewhale-${campus.campusId}`], startedAt), false);
+  const finished = new Map([['123456', { progress: { complete: true } }]]);
+  assert.equal(cohortProvidersAttempted(campuses, maskIncompleteLiveWhaleHealth(recentHealth, campuses, finished),
+    campus => [`livewhale-${campus.campusId}`], startedAt), true);
+});
+
+test('request batching caps at 64 and prioritizes campuses not yet attempted', () => {
+  const campuses = Array.from({ length: 100 }, (_, index) => ({ campusId: String(100000 + index) }));
+  const progress = new Map();
+  const health = new Map();
+  const checked = new Set();
+  const firstBatch = selectLiveWhaleRequestBatch(campuses, progress, health, checked, 64);
+  assert.equal(firstBatch.length, 64);
+  for (const campus of firstBatch) {
+    health.set(`livewhale-${campus.campusId}`, { last_attempt: new Date('2027-01-01T00:00:00Z') });
+    progress.set(campus.campusId, { progress: { complete: false } });
+    checked.add(`livewhale-${campus.campusId}`);
+  }
+  const secondBatch = selectLiveWhaleRequestBatch(campuses, progress, health, checked, 64);
+  assert.equal(secondBatch.length, 64);
+  assert.equal(secondBatch.slice(0, 36).some(campus => !progress.has(campus.campusId)), true);
+  assert.throws(() => selectLiveWhaleRequestBatch(campuses, progress, health, checked, 65), /Invalid/);
+});
+
 test('shared LiveWhale pacer spaces concurrent starts by at least 1.1 seconds', async () => {
   let clock = 0;
   const starts = [];
   const pace = createLiveWhalePacer({ now: () => clock, sleep: async ms => { clock += ms; } });
   await Promise.all(Array.from({ length: 5 }, () => pace(async () => { starts.push(clock); })));
-  assert.deepEqual(starts, [0, 1100, 2200, 3300, 4400]);
+  assert.equal(liveWhaleRequestIntervalMs >= 1100, true);
+  assert.deepEqual(starts, [0, 1300, 2600, 3900, 5200]);
 });

@@ -6,7 +6,7 @@ const terms = ['hackathon', 'hackfest', 'hackday'];
 const pageSize = 20;
 const maxPages = 2;
 const maxResults = pageSize * maxPages;
-const requestIntervalMs = 1100;
+export const liveWhaleRequestIntervalMs = 1300;
 const datePattern = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 const dateOnly = z.iso.date();
 const dateTime = z.iso.datetime({ offset: true });
@@ -31,6 +31,14 @@ const eventSchema = z.object({
 const hackathon = /\bhack(?:athon|fest|day)s?\b/i;
 const sourceNote = 'LiveWhale campus event lead. Confirm dates and eligibility with the organizer.';
 
+export function initialLiveWhaleProgress(today) {
+  return {
+    termIndex: 0, phase: 'wide', page: 1, totalPages: null, supported: false,
+    today, rangeStart: shiftYear(today, -1), rangeEnd: shiftYear(today, 1),
+    pendingLeads: [], complete: false,
+  };
+}
+
 function campusDomain(hostname) {
   const host = hostname.toLowerCase().replace(/^(?:www|events|calendar)\./, '');
   return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+edu$/.test(host)
@@ -54,7 +62,7 @@ export function createLiveWhalePacer({ now = Date.now, sleep = ms => new Promise
     queue = new Promise(resolve => { release = resolve; });
     await predecessor;
     try {
-      const wait = lastStarted + requestIntervalMs - now();
+      const wait = lastStarted + liveWhaleRequestIntervalMs - now();
       if (wait > 0) await sleep(wait);
       lastStarted = now();
     } finally { release(); }
@@ -117,6 +125,7 @@ function shiftYear(date, amount) {
 export function makeLiveWhaleSource(campus, {
   fetchSource = fetchPublicEduText,
   paceRequest = sharedPacer,
+  progress = null,
 } = {}) {
   const campusId = String(campus.campusId ?? campus.id ?? '');
   const campusName = campus.campusName ?? campus.name;
@@ -125,72 +134,92 @@ export function makeLiveWhaleSource(campus, {
   if (!/^\d{4,10}$/.test(campusId) || typeof campusName !== 'string' || !campusName.trim() ||
       campusName.length > 160 || !states.includes(state) || typeof campus.timeZone !== 'string' || !host) {
     return { id: `livewhale-${campusId || 'unsupported'}`, url: null, campusId, campusName, allowEmpty: true,
-      async fetchLeads() { return { leads: [], unsupported: true }; } };
+      async fetchLeads() { return { leads: [], unsupported: true,
+        liveWhaleProgress: { progress: { ...initialLiveWhaleProgress('2000-01-01'), complete: true }, expectedVersion: progress?.version ?? 0 } }; } };
   }
 
   const endpoint = new URL('/live/json/v2/events', `https://${host}`).href;
+  let currentProgress = progress;
   return {
     id: `livewhale-${campusId}`,
     url: endpoint,
     campusId,
     campusName,
     allowEmpty: true,
+    progress,
+    setProgress(value) { currentProgress = value; },
     async fetchLeads(now = new Date()) {
       let today;
       try { today = new Intl.DateTimeFormat('en-CA', { timeZone: campus.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now); }
       catch { throw new Error('Invalid LiveWhale campus time zone'); }
-      const range = { start: shiftYear(today, -1), end: shiftYear(today, 1) };
-      const accumulated = new Map();
-      let firstDocument = false;
-      for (const term of terms) {
-        const fetchTerm = async termRange => {
-          const rows = [];
-          let totalPages = 0;
-          for (let page = 1; page <= maxPages; page += 1) {
-            let body;
-            try { body = await paceRequest(() => fetchSource(requestUrl(endpoint, term, termRange, page), { timeoutMs: 5000 })); }
-            catch (error) {
-              const message = String(error?.message ?? error);
-              if (!firstDocument && /^HTTP (?:401|403|404|405)$/.test(message)) return { unsupported: true };
-              throw error;
-            }
-            const response = responseDocument(body);
-            if (!response) {
-              if (!firstDocument) return { unsupported: true };
-              throw new Error('LiveWhale returned an invalid events document');
-            }
-            firstDocument = true;
-            totalPages = response.meta.total_pages;
-            if (response.meta.page !== page || (response.meta.total_results > 0 && totalPages === 0) ||
-                (page > 1 && response.data.length === 0 && totalPages >= page)) {
-              throw new Error('LiveWhale returned inconsistent pagination metadata');
-            }
-            rows.push(...response.data);
-            if (page >= totalPages || page === maxPages) break;
-          }
-          return { rows, overflow: totalPages > maxPages };
-        };
-        let result = await fetchTerm(range);
-        if (result.unsupported) return { leads: [], unsupported: true };
-        const usedRange = result.overflow ? { start: today, end: range.end } : range;
-        if (result.overflow) result = await fetchTerm(usedRange);
-        const rows = result.rows;
-        for (const raw of rows) {
-          const parsed = eventSchema.safeParse(raw);
-          if (!parsed.success || !hackathon.test(parsed.data.title)) continue;
-          const event = parsed.data;
-          const startsOn = validStart(event, campus.timeZone);
-          const sourceUrl = checkedEventUrl(event.url, host);
-          if (!startsOn || !sourceUrl || startsOn < usedRange.start || startsOn >= usedRange.end) continue;
-          const id = `${`livewhale-${campusId}`}-${String(event.id)}`;
-          accumulated.set(id, {
-            id, title: event.title, state, sourceUrl, notes: sourceNote,
-            details: { startsOn, organizerCandidate: sourceUrl, eventIdentity: true },
-          });
+      const expectedVersion = Number.isSafeInteger(currentProgress?.version) ? currentProgress.version : 0;
+      const prior = currentProgress?.progress?.complete ? null : currentProgress?.progress;
+      const stateProgress = prior ?? initialLiveWhaleProgress(today);
+      if (stateProgress.complete) return { leads: [], liveWhaleProgress: { expectedVersion, progress: stateProgress } };
+      const term = terms[stateProgress.termIndex];
+      if (!term) throw new Error('Invalid LiveWhale progress term');
+      const range = stateProgress.phase === 'wide'
+        ? { start: stateProgress.rangeStart, end: stateProgress.rangeEnd }
+        : { start: stateProgress.today, end: stateProgress.rangeEnd };
+      let body;
+      try {
+        body = await paceRequest(() => fetchSource(requestUrl(endpoint, term, range, stateProgress.page), { timeoutMs: 5000 }));
+      } catch (error) {
+        const message = String(error?.message ?? error);
+        if (!stateProgress.supported && stateProgress.termIndex === 0 && stateProgress.page === 1 && /^HTTP (?:401|403|404|405)$/.test(message)) {
+          return { leads: [], unsupported: true, liveWhaleProgress: { expectedVersion, progress: { ...stateProgress, complete: true } } };
         }
-        if (!firstDocument) return { leads: [], unsupported: true };
+        throw error;
       }
-      return { leads: [...accumulated.values()] };
+      const response = responseDocument(body);
+      if (!response) {
+        if (!stateProgress.supported && stateProgress.termIndex === 0 && stateProgress.page === 1) {
+          return { leads: [], unsupported: true, liveWhaleProgress: { expectedVersion, progress: { ...stateProgress, complete: true } } };
+        }
+        throw new Error('LiveWhale returned an invalid events document');
+      }
+      if (response.meta.page !== stateProgress.page || (response.meta.total_results > 0 && response.meta.total_pages === 0) ||
+          (stateProgress.totalPages !== null && response.meta.total_pages !== stateProgress.totalPages) ||
+          (stateProgress.page > 1 && response.data.length === 0 && response.meta.total_pages >= stateProgress.page)) {
+        throw new Error('LiveWhale returned inconsistent pagination metadata');
+      }
+
+      const next = { ...stateProgress, supported: true, totalPages: response.meta.total_pages };
+      const rowLeads = [];
+      for (const raw of response.data) {
+        const parsed = eventSchema.safeParse(raw);
+        if (!parsed.success || !hackathon.test(parsed.data.title)) continue;
+        const event = parsed.data;
+        const startsOn = validStart(event, campus.timeZone);
+        const sourceUrl = checkedEventUrl(event.url, host);
+        if (!startsOn || !sourceUrl || startsOn < range.start || startsOn >= range.end) continue;
+        const id = `livewhale-${campusId}-${String(event.id)}`;
+        rowLeads.push({ id, title: event.title, state, sourceUrl, notes: sourceNote,
+          details: { startsOn, organizerCandidate: sourceUrl, eventIdentity: true } });
+      }
+      next.pendingLeads = [...(Array.isArray(next.pendingLeads) ? next.pendingLeads : []), ...rowLeads];
+      let leads = [];
+      const hasNextPage = stateProgress.page < Math.min(response.meta.total_pages, maxPages);
+      if (hasNextPage) {
+        next.page = stateProgress.page + 1;
+      } else if (stateProgress.phase === 'wide' && response.meta.total_pages > maxPages) {
+        // Discard the wide rows: the provider's range exceeded the cap, so
+        // repeat only the upcoming window over the next bounded requests.
+        next.phase = 'fallback'; next.page = 1; next.totalPages = null; next.pendingLeads = [];
+      } else {
+        leads = next.pendingLeads;
+        next.pendingLeads = [];
+        next.totalPages = null;
+        if (next.phase === 'wide' && response.meta.total_pages > maxPages) {
+          next.phase = 'fallback'; next.page = 1;
+        } else if (stateProgress.phase === 'fallback' && response.meta.total_pages > maxPages) {
+          next.termIndex += 1; next.phase = 'wide'; next.page = 1;
+        } else {
+          next.termIndex += 1; next.phase = 'wide'; next.page = 1;
+        }
+        if (next.termIndex >= terms.length) next.complete = true;
+      }
+      return { leads, liveWhaleProgress: { expectedVersion, progress: next } };
     },
   };
 }

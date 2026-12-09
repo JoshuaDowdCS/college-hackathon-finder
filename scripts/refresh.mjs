@@ -1,4 +1,5 @@
-import { database } from './db.mjs';
+import { randomUUID } from 'node:crypto';
+import { database, transaction } from './db.mjs';
 import { fetchMlh, sourceId, sourceUrl } from './adapters/mlh.mjs';
 import { fetchMlhSchedule, mlhScheduleSourceId, mlhScheduleUrl } from './adapters/mlh-schedule.mjs';
 import { hackHqSource } from './adapters/hackhq.mjs';
@@ -9,11 +10,12 @@ import { fetchPublicEduText } from './adapters/fetch-text.mjs';
 import { makeInvolveSource } from './adapters/involve.mjs';
 import { makeTribeCalendarSource } from './adapters/tribe-calendar.mjs';
 import { makeCampusIcsSource } from './adapters/campus-ical.mjs';
-import { makeLiveWhaleSource } from './adapters/livewhale.mjs';
+import { initialLiveWhaleProgress, liveWhaleRequestIntervalMs, makeLiveWhaleSource } from './adapters/livewhale.mjs';
 import { braveCampusSourceId, makeBraveCampusSearchSource } from './adapters/brave-search.mjs';
 import { braveAttemptDue, braveBudgetExhausted, braveLiveKey, braveMaxPerRefresh, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot, reserveBraveAttempt } from './brave-search-policy.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
 import { planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
+import { maskIncompleteLiveWhaleHealth, selectLiveWhaleRequestBatch } from './livewhale-state.mjs';
 import { interleaveSourceFamilies, refreshSources } from './discovery-refresh.mjs';
 
 const campusCalendars = [
@@ -46,6 +48,7 @@ const sources = [
   hackClubHackathonsSource,
   ...campusCalendars.map(campus => ({ ...makeLocalistSource(campus), campusId: campus.campusId, campusName: campus.campusName })),
 ];
+const liveWhaleRequestLimit = 64;
 const braveMetrics = { queries: 0, pageRequests: 0, pageFailures: 0, budgetExhausted: false };
 const braveEnabled = Boolean(braveLiveKey());
 const braveMonthlyLimit = braveEnabled ? braveMonthlyQueryLimit() : null;
@@ -62,8 +65,15 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     FROM research.source_health WHERE id LIKE 'involve-%' OR id LIKE 'tribe-%' OR id LIKE 'livewhale-%' OR id LIKE 'localist-auto-%'
       OR id LIKE 'ics-auto-%' OR id LIKE 'websearch-%'`);
   const health = new Map(healthRows.map(row => [row.id, row]));
+  const { rows: liveWhaleProgressRows } = await db.query(`SELECT campus_id,version,progress,reservation_token,reserved_at,updated_at
+    FROM research.livewhale_progress`);
+  const liveWhaleProgressByCampus = new Map(liveWhaleProgressRows.map(row => [row.campus_id, {
+    version: row.version, progress: row.progress, reservationToken: row.reservation_token,
+    reservedAt: row.reserved_at, updatedAt: row.updated_at,
+  }]));
   const checkedRecently = new Set(healthRows.filter(row => row.last_attempt && nowMs - new Date(row.last_attempt).getTime() < 20 * 60 * 60 * 1000).map(row => row.id));
   const candidates = listCampusInvolveCandidates(rows);
+  const cohortHealth = maskIncompleteLiveWhaleHealth(health, candidates, liveWhaleProgressByCampus);
   const pilot = braveEnabled ? await loadBravePilot(db, candidates, now) : { campusIds: [], startedAt: null };
   const pilotIds = new Set(pilot.campusIds);
   pilotCompletedAt = pilot.completedAt ?? null;
@@ -91,7 +101,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       `livewhale-${campus.campusId}`,
       ...localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId).map(candidate => candidate.sourceId),
   ];
-  const batchCandidates = await planCampusDiscoveryCohort(db, candidates, health, sourceIdsForCampus, {
+  const batchCandidates = await planCampusDiscoveryCohort(db, candidates, cohortHealth, sourceIdsForCampus, {
     now,
     limit: campusInvolveBatchSize,
   });
@@ -181,12 +191,45 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       })];
     } catch { return []; }
   });
-  const liveWhalePoll = new Map([...confirmedLiveWhale, ...batchCandidates].map(campus => [campus.campusId, campus]));
-  const liveWhaleSources = [...liveWhalePoll.values()].filter(campus => !checkedRecently.has(`livewhale-${campus.campusId}`)).map(campus => ({
-    ...makeLiveWhaleSource(campus),
-    campusId: campus.campusId,
-    campusName: campus.campusName,
-  }));
+  const liveWhalePoll = [...new Map([...confirmedLiveWhale, ...batchCandidates].map(campus => [campus.campusId, campus])).values()];
+  const liveWhaleChoices = selectLiveWhaleRequestBatch(liveWhalePoll, liveWhaleProgressByCampus, health,
+    checkedRecently, liveWhaleRequestLimit);
+  const liveWhaleSources = liveWhaleChoices.map(campus => {
+    const source = makeLiveWhaleSource(campus, { progress: liveWhaleProgressByCampus.get(campus.campusId) ?? null });
+    source.campusId = campus.campusId;
+    source.campusName = campus.campusName;
+    if (source.url) {
+      source.reserveAttempt = async (db, requestedAt) => {
+        const token = randomUUID();
+        return transaction(db, async () => {
+          const localToday = new Intl.DateTimeFormat('en-CA', { timeZone: campus.timeZone,
+            year: 'numeric', month: '2-digit', day: '2-digit' }).format(requestedAt);
+          const initial = initialLiveWhaleProgress(localToday);
+          await db.query(`INSERT INTO research.livewhale_progress(campus_id,version,progress)
+            VALUES ($1,0,$2::jsonb) ON CONFLICT(campus_id) DO NOTHING`, [campus.campusId, JSON.stringify(initial)]);
+          const { rows: [stored] } = await db.query(`SELECT version,progress,reservation_token,reserved_at,
+              reserved_at > clock_timestamp() - interval '10 minutes' AS reservation_active
+            FROM research.livewhale_progress WHERE campus_id=$1 FOR UPDATE`, [campus.campusId]);
+          if (stored.reservation_token && stored.reservation_active) return null;
+
+          const { rows: [rate] } = await db.query(`SELECT GREATEST(0, $1::integer -
+              (EXTRACT(EPOCH FROM (clock_timestamp()-last_started_at))*1000)::integer) AS wait_ms
+            FROM research.livewhale_rate_limit WHERE singleton=true FOR UPDATE`, [liveWhaleRequestIntervalMs]);
+          if (!rate) throw new Error('LiveWhale request limiter is not initialized');
+          const waitMs = Number(rate.wait_ms);
+          if (waitMs > 0) await db.query('SELECT pg_sleep($1::double precision)', [waitMs / 1000]);
+          const { rows: [clock] } = await db.query('SELECT clock_timestamp() AS started_at');
+          await db.query('UPDATE research.livewhale_rate_limit SET last_started_at=$1 WHERE singleton=true', [clock.started_at]);
+          await db.query(`UPDATE research.livewhale_progress SET reservation_token=$2::uuid,reserved_at=$3,updated_at=$3
+            WHERE campus_id=$1`, [campus.campusId, token, clock.started_at]);
+          source.setProgress({ version: stored.version, progress: stored.progress });
+          source.liveWhaleReservationToken = token;
+          return new Date(clock.started_at);
+        });
+      };
+    }
+    return source;
+  });
   const refreshed = await refreshSources(db, interleaveSourceFamilies([
     sources,
     involveSources,
