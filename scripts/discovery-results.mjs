@@ -27,26 +27,27 @@ function archiveCandidate(row) {
     url:organizerUrl ?? row.source_url,
     source:row.source_url,
     organizerUrl,
+    preserveFragment: Boolean(details.eventFragment),
     note:row.notes,
   };
 }
 
-function canonical(value) {
+function canonical(value, preserveFragment = false) {
   if (typeof value !== 'string') return null;
-  try { return normalizeSource(value); } catch { return null; }
+  try { return normalizeSource(value, { preserveFragment }); } catch { return null; }
 }
 
 function titleKey(value) {
   return typeof value === 'string' ? value.trim().toLowerCase().replace(/\s+/g,' ') : '';
 }
 
-function eventKey(url, startsOn) {
-  const normalized = canonical(url);
+function eventKey(url, startsOn, preserveFragment = false) {
+  const normalized = canonical(url, preserveFragment);
   return normalized && startsOn ? `${normalized}|${startsOn}` : null;
 }
 
 function sourceIdentityKey(url, startsOn, title) {
-  const key = eventKey(url, startsOn);
+  const key = eventKey(url, startsOn, true);
   const normalizedTitle = titleKey(title);
   return key && normalizedTitle ? `${key}|${normalizedTitle}` : null;
 }
@@ -66,8 +67,10 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
   const confirmedEvents = new Map();
   for (const event of verified) {
     for (const link of [event.organizer ?? event.organizer_url,event.application ?? event.application_url,...(event.sources ?? []).map(item => item.url)]) {
-      const key = eventKey(link,event.startsOn);
-      if (key) confirmedEvents.set(key,{id:event.id,name:event.name});
+      for (const preserveFragment of [false, true]) {
+        const key = eventKey(link,event.startsOn,preserveFragment);
+        if (key) confirmedEvents.set(key,{id:event.id,name:event.name});
+      }
     }
   }
   const leads = [];
@@ -76,9 +79,10 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
   const distinctBySourceIdentity = new Map();
   let deduplicatedAgainstVerified = 0;
   for (const candidate of dated) {
-    const organizer = canonical(candidate.organizerUrl);
-    const organizerKey = organizer !== canonical(candidate.source) ? eventKey(organizer,candidate.startsOn) : null;
-    const identityUrls = [...new Set([candidate.organizerUrl,candidate.source].map(canonical).filter(Boolean))];
+    const organizer = canonical(candidate.organizerUrl,candidate.preserveFragment);
+    const source = canonical(candidate.source,candidate.preserveFragment);
+    const organizerKey = organizer !== source ? eventKey(organizer,candidate.startsOn,true) : null;
+    const identityUrls = [...new Set([organizer,source].filter(Boolean))];
     const verified = (organizerKey && confirmedEvents.get(organizerKey)) ??
       identityUrls.map(url => confirmedEvents.get(`${url}|${candidate.startsOn}`))
         .find(event => event && titleKey(event.name) === titleKey(candidate.title));
@@ -96,7 +100,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
       duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',leadId:existing.id,reason:'same canonical URL and start date'});
       continue;
     }
-    const {organizerUrl, ...visibleCandidate} = candidate;
+    const {organizerUrl, preserveFragment, ...visibleCandidate} = candidate;
     const lead = {...visibleCandidate,alsoFrom:[]};
     leads.push(lead);
     if (organizerKey) distinctByEvent.set(organizerKey,lead);
