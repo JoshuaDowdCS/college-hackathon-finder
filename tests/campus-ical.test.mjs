@@ -148,6 +148,23 @@ test('campus page discovery caps event links and preserves document order', () =
   ]);
 });
 
+test('campus page discovery prioritizes explicitly named hackathons within the existing page cap', async () => {
+  const hackathonPage = 'https://www.fixture.edu/hackathons/spring';
+  const pageCalls = [];
+  const source = makeCampusIcsSource(config, {
+    fetchPage: async url => {
+      pageCalls.push(url);
+      if (url === homepage) return '<a href="/events">Events</a><a href="/hackathons/spring">Spring Hackathon</a>';
+      return '<main>Spring Hackathon details</main>';
+    },
+    fetchFeed: async () => assert.fail('fixture has no feeds'),
+  });
+
+  await source.fetchLeads(new Date('2028-06-01T12:00:00Z'));
+
+  assert.deepEqual(pageCalls, [homepage, hackathonPage]);
+});
+
 test('campus iCalendar source fetches linked event pages after the homepage feed cap', async () => {
   const eventPage = 'https://www.fixture.edu/events';
   const feedUrls = [1, 2, 3].map(index => `https://www.fixture.edu/feed-${index}.ics`);
