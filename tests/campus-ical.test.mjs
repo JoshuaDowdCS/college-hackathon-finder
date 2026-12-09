@@ -908,6 +908,28 @@ test('Microdata rejects untrusted and non-exact Schema.org Event itemtype URLs',
   }
 });
 
+test('Microdata Hackathon subtype qualifies a generic dated event name but still rejects support copy', () => {
+  const context = { id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: homepage };
+  const markup = `<div itemscope itemtype="https://schema.org/Hackathon">
+    <meta itemprop="name" content="Innovation Weekend">
+    <time itemprop="startDate" datetime="2028-06-03"></time>
+    <a itemprop="url" href="https://outside.edu/events/innovation"></a>
+  </div><div itemscope itemtype="http://schema.org/Hackathon">
+    <meta itemprop="name" content="Hackathon Information Session">
+    <time itemprop="startDate" datetime="2028-06-04"></time>
+  </div><div itemscope itemtype="https://schema.org/Hackathon">
+    <meta itemprop="name" content="Student Hackathon Workshop">
+    <time itemprop="startDate" datetime="2028-06-05"></time>
+  </div><div itemscope itemtype="https://schema.org/Hackathon">
+    <meta itemprop="name" content="Undated Innovation Weekend">
+  </div>`;
+  const result = parseCampusMicrodata(markup, context, range);
+  assert.deepEqual(result.leads.map(lead => [lead.title, lead.details.startsOn, lead.details.organizerCandidate]), [
+    ['Innovation Weekend', '2028-06-03', homepage],
+  ]);
+  assert.deepEqual(result.withdrawnIds, []);
+});
+
 test('Microdata supports time/meta/a/text property values and ignores nested ownership/itemref', () => {
   const markup = `<div itemscope itemtype="https://schema.org/Event" itemref="external">
     <span itemprop="name">Text Campus Hackathon</span><time itemprop="startDate">2028-06-03</time>
