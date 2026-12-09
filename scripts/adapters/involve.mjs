@@ -108,7 +108,7 @@ function descriptionQualifies(description) {
   if (!text) return false;
   // Keep the hackathon reference, event context, and exclusions together so
   // unrelated sentences in one description cannot qualify each other.
-  return text.split(/[.!?;,\n]+|\b(?:and|but|or)\b/i).some(clause => descriptionHackathon.test(clause) &&
+  return text.split(/[.!?;\n]+|,\s*\b(?:and|but|or)\b/i).some(clause => descriptionHackathon.test(clause) &&
     !retrospectiveContext.test(clause) && !supportingDescription.test(clause) &&
     (positiveParticipation.test(clause) || teamCompetition.test(clause)));
 }
