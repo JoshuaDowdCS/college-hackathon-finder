@@ -366,7 +366,7 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
         return output.sources.filter(source => source.source.startsWith('websearch-'));
       };
       assert.deepEqual(await runRefresh('', '0', report => assert.equal(report.status,'disabled')),
-        [{ source: searchIds[1], status: 'unsupported', leads: 0, withdrawn: 0 }]);
+        [{ source: searchIds[1], status: 'unsupported', leads: 0 }]);
       const { rows:[rotated] } = await db.query('SELECT campus_ids FROM research.campus_discovery_state WHERE id=$1',[cohortId]);
       assert.notDeepEqual(rotated.campus_ids,active,'disabled Brave must not block normal feed rotation');
       const { rows:[pilotWhileDisabled] } = await db.query('SELECT campus_ids,completed_at FROM research.brave_search_pilot');
@@ -404,7 +404,7 @@ test('normal refresh caps mocked Brave queries, preserves deferrals, and records
       assert.deepEqual(await runRefresh(deferred),
         [{ source: searchIds[2], status: 'ok', leads: 1, withdrawn: 0 }]);
       assert.deepEqual(await runRefresh('', '0'),
-        [{ source: searchIds[3], status: 'unsupported', leads: 0, withdrawn: 0 }]);
+        [{ source: searchIds[3], status: 'unsupported', leads: 0 }]);
       const { rows:[disabledHealth] } = await db.query('SELECT error FROM research.source_health WHERE id=$1',[searchIds[3]]);
       assert.equal(disabledHealth.error,'unsupported');
       assert.deepEqual(await runRefresh(disabled),
