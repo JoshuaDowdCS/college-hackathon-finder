@@ -132,6 +132,35 @@ test('a directory title for the same URL and date stays on the verified listing'
   assert.equal(result.leadCandidates.length,0);
   assert.equal(result.counts.deduplicatedAgainstVerified,1);
 });
+test('same event-specific URL and date preserves a Localist title as a verified alias', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-localist',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/events/42',application:null,sources:[]}],
+    archiveLeads:[{id:'localist-alias',title:'Fixture College Hacks',source_url:'https://events.example.edu/events/42',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.verified[0].aliases,['Fixture College Hacks']);
+  assert.equal(result.leadCandidates.length,0);
+});
+test('same-day events on a shared events listing remain separate', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-listing',verification:'verified',name:'Campus Weekend',aliases:[],startsOn:'2027-02-01',organizer:'https://events.example.edu/events',application:null,sources:[]}],
+    archiveLeads:[{id:'listing-event',title:'Fixture College Hacks',source_url:'https://events.example.edu/events',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified[0].aliases.length,0);
+  assert.equal(result.leadCandidates.length,1);
+});
+test('alias overflow leaves an extra same-event title scoreable as a lead', () => {
+  const aliases = Array.from({length:25},(_,index) => `Prior Alias ${index}`);
+  const result = combineDiscovery({
+    verified:[{id:'verified-cap',verification:'verified',name:'Campus Weekend',aliases,startsOn:'2027-02-01',organizer:'https://events.example.edu/events/42',application:null,sources:[]}],
+    archiveLeads:[{id:'overflow-alias',title:'Overflow Hacks',source_url:'https://directory.example.org/',details:{startsOn:'2027-02-01',organizerCandidate:'https://events.example.edu/events/42'}}],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.equal(result.verified[0].aliases.length,25);
+  assert.equal(result.leadCandidates.length,1);
+  assert.equal(result.leadCandidates[0].title,'Overflow Hacks');
+});
 test('same-day feed records with different titles remain distinct on a shared listing', () => {
   const result = combineDiscovery({
     verified:[],

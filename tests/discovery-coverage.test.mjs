@@ -62,6 +62,23 @@ test('a collapsed directory alias can identify the series when its organizer URL
   assert.equal(statuses.filter(status => status === 'lead').length, 1);
 });
 
+test('a collapsed alias cannot borrow the primary source URL for its title', () => {
+  const output = {
+    query: null,
+    window,
+    verified: [],
+    leadCandidates: [{
+      title: 'Unrelated primary title',
+      url: 'https://organizer.example.test/events/other',
+      source: expected[14].urls[0],
+      startsOn: window.from,
+      alsoFrom: [{ title: expected[14].event, source: 'https://different.example.test/listing' }],
+    }],
+  };
+  const statuses = scoreCoverage(expected, output, window).map(row => row.status);
+  assert.equal(statuses[14], 'missing');
+});
+
 test('the organizer site root matches a deeper path on that same host', () => {
   const output = {
     query: null,
@@ -140,6 +157,7 @@ test('the normal upcoming CLI result must be complete and unfiltered', () => {
   assert.throws(() => scoreCoverage(expected, { ...output, query: 'Example' }, window), /complete, unfiltered/);
   assert.throws(() => scoreCoverage(expected, { ...output, more: true }, window), /complete, unfiltered/);
   assert.throws(() => scoreCoverage(expected, { ...output, discovery: { ...output.discovery, more: true } }, window), /complete, unfiltered/);
+  assert.throws(() => scoreCoverage(expected, { ...output, discovery: { window, leadCandidates: [] } }, window), /complete, unfiltered/);
 });
 
 test('a reduced fixture or targeted Finder output cannot pass', () => {

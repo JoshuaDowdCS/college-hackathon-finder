@@ -41,6 +41,17 @@ function titleKey(value) {
   return typeof value === 'string' ? value.trim().toLowerCase().replace(/\s+/g,' ') : '';
 }
 
+function eventSpecificUrl(value) {
+  try {
+    const url = new URL(value);
+    const path = url.pathname.toLowerCase().replace(/\/+$/, '');
+    if (!path || /\.(?:ics|ical|ifb|rss|atom|xml|json|csv)$/.test(path)) return false;
+    return !/^\/(?:events?|calendar|activities|happenings|hackathons?|student-life|campus-life)$/.test(path);
+  } catch { return false; }
+}
+
+const aliasLimit = 25;
+
 function eventKey(url, startsOn, preserveFragment = false) {
   const normalized = canonical(url, preserveFragment);
   return normalized && startsOn ? `${normalized}|${startsOn}` : null;
@@ -81,7 +92,9 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
   for (const candidate of dated) {
     const organizer = canonical(candidate.organizerUrl,candidate.preserveFragment);
     const source = canonical(candidate.source,candidate.preserveFragment);
-    const organizerKey = organizer !== source ? eventKey(organizer,candidate.startsOn,true) : null;
+    const sameSpecificUrl = organizer && organizer === source && eventSpecificUrl(organizer);
+    const organizerKey = organizer && (organizer !== source || sameSpecificUrl)
+      ? eventKey(organizer,candidate.startsOn,candidate.preserveFragment) : null;
     const identityUrls = [...new Set([organizer,source].filter(Boolean))];
     const verified = (organizerKey && confirmedEvents.get(organizerKey)) ??
       identityUrls.map(url => confirmedEvents.get(`${url}|${candidate.startsOn}`))
@@ -90,13 +103,15 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
     if (verifiedId) {
       const title = typeof candidate.title === 'string' ? candidate.title.trim() : '';
       const aliases = Array.isArray(verified.aliases) ? verified.aliases : [];
-      if (title && titleKey(title) !== titleKey(verified.name) && aliases.length < 8 &&
-          !aliases.some(alias => titleKey(alias) === titleKey(title))) {
-        verified.aliases = [...aliases, title];
+      const sameTitle = !title || titleKey(title) === titleKey(verified.name) ||
+        aliases.some(alias => titleKey(alias) === titleKey(title));
+      if (sameTitle || aliases.length < aliasLimit) {
+        if (title && !sameTitle) verified.aliases = [...aliases, title];
+        deduplicatedAgainstVerified++;
+        duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',verifiedId,reason:'same canonical URL and start date'});
+        continue;
       }
-      deduplicatedAgainstVerified++;
-      duplicates.push({id:candidate.id,title:candidate.title,verification:'lead',verifiedId,reason:'same canonical URL and start date'});
-      continue;
+      // Keep an overflow title as a scoreable lead instead of losing its identity.
     }
     const identityKeys = identityUrls.map(url => sourceIdentityKey(url,candidate.startsOn,candidate.title)).filter(Boolean);
     const existing = (organizerKey && distinctByEvent.get(organizerKey)) ??

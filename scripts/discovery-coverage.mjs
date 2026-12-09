@@ -41,7 +41,7 @@ export function scoreCoverage(expected, output, window) {
     : output.verified;
   const windowResult = cliOutput ? output.discovery.window : output.window;
   const leadRows = cliOutput ? output.discovery.leadCandidates : output.leadCandidates;
-  if (output.query !== null || (cliOutput && (output.more || output.discovery.more)) ||
+  if (output.query !== null || (cliOutput && (output.more !== false || output.discovery.more !== false)) ||
       windowResult?.from !== window.from || windowResult?.through !== window.through ||
       !Array.isArray(verifiedRows) || !Array.isArray(leadRows)) {
     throw new Error('Expected complete, unfiltered Finder results for the benchmark date window.');
@@ -64,7 +64,7 @@ export function scoreCoverage(expected, output, window) {
       [row.name, ...(row.aliases ?? [])].some(title => matches(title, verifiedLinks(row))));
     const lead = !verified && leadRows.some(row => inWindow(row.startsOn, window) && (
       matches(row.title, [row.url, row.source]) ||
-      (row.alsoFrom ?? []).some(extra => matches(extra.title, [row.url, row.source, extra.source]))
+      (row.alsoFrom ?? []).some(extra => matches(extra.title, [row.url, extra.source]))
     ));
     return { school, event, status: verified ? 'verified' : lead ? 'lead' : 'missing' };
   });
