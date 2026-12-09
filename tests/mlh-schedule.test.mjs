@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fetchMlhSchedule, mlhScheduleSourceId, mlhScheduleUrl } from '../scripts/adapters/mlh-schedule.mjs';
+import { fetchMlhSchedule, mlhPreviousScheduleUrl, mlhScheduleSourceId, mlhScheduleUrl } from '../scripts/adapters/mlh-schedule.mjs';
 
 const origin = 'https://www.mlh.com';
 const schedule = (...rows) => [
@@ -11,6 +11,12 @@ const schedule = (...rows) => [
 ].join('\n');
 const row = (title, slug, dates, location) =>
   `| [${title}](${origin}/events/${slug}.md) | ${dates} | ${location} | In Person |`;
+const season = (year, upcoming = [], past = []) => [
+  `# ${year} Season Schedule`, '', '## Upcoming Events', '',
+  '| Event | Dates | Location | Format |', '| --- | --- | --- | --- |', ...upcoming,
+  '', '## Past Events', '',
+  '| Event | Dates | Location | Format |', '| --- | --- | --- | --- |', ...past,
+].join('\n');
 const detail = event =>
   `<script data-page="app" type="application/json">${JSON.stringify({ props: { event } })}</script>`;
 
@@ -39,7 +45,7 @@ test('MLH schedule adds previously unseen U.S. leads with explicit dates and org
 
   const { leads, withdrawnIds } = await fetchMlhSchedule({ existingLeads: [{ id: 'mlh-2027-legacy' }], fetchSource });
   assert.deepEqual(withdrawnIds, [`${mlhScheduleSourceId}-legacy`, `${mlhScheduleSourceId}-ambiguous`]);
-  assert.deepEqual(requested, [mlhScheduleUrl, `${origin}/events/campus_build`, `${origin}/events/ambiguous`]);
+  assert.deepEqual(requested, [mlhScheduleUrl, mlhPreviousScheduleUrl, `${origin}/events/campus_build`, `${origin}/events/ambiguous`]);
   assert.equal(leads.length, 1);
   assert.equal(leads[0].title, 'Campus_Innovation | Build');
   assert.equal(leads[0].id, `${mlhScheduleSourceId}-campus_build`);
@@ -54,7 +60,7 @@ test('MLH schedule adds previously unseen U.S. leads with explicit dates and org
 test('MLH schedule retains date-only evidence when a detail page fails or has no safe organizer link', async () => {
   const fetchSource = async url => {
     if (url === mlhScheduleUrl) return schedule(
-      row('Calendar Only', 'calendar-only', 'Dec 31, 2027 – Jan 2, 2028', 'Denver, CO'),
+      row('Calendar Only', 'calendar-only', 'Dec 9, 2027 – Jan 2, 2028', 'Denver, CO'),
       row('One Day', 'one-day', 'Feb 6, 2027', 'Phoenix, AZ'),
       row('Unknown Country', 'unknown-country', 'Feb 7, 2027', 'Example City, Georgia'),
     );
@@ -65,7 +71,7 @@ test('MLH schedule retains date-only evidence when a detail page fails or has no
   };
   const { leads } = await fetchMlhSchedule({ fetchSource });
   assert.deepEqual(leads.map(({ details }) => [details.startsOn, details.endsOn, details.organizerCandidate]), [
-    ['2027-12-31', '2028-01-02', undefined],
+    ['2027-12-09', '2028-01-02', undefined],
     ['2027-02-06', '2027-02-06', null],
   ]);
 });
@@ -89,4 +95,58 @@ test('MLH schedule rejects broken rosters and untrusted detail URLs', async () =
   assert.deepEqual(await fetchMlhSchedule({
     fetchSource: async () => schedule(row('No U.S. event', 'outside', 'Apr 9, 2027', 'Ottawa, Ontario')),
   }), { leads: [], withdrawnIds: [] });
+});
+
+test('MLH keeps explicit past editions from both schedules inside the rolling window', async () => {
+  const now = new Date('2027-01-15T12:00:00Z');
+  const current = season(2027,
+    [row('Current Build', 'shared-series', 'Feb 6, 2027', 'Phoenix, AZ')],
+    [row('Current Past Build', 'current-past', 'Dec 20, 2026', 'Reno, NV')]);
+  const previous = season(2026, [], [
+    row('Previous Past Build', 'shared-series', 'Aug 1, 2026', 'Boston, MA'),
+    row('Outside Window', 'outside-window', 'Jan 1, 2026', 'Denver, CO'),
+    row('Invalid Past Date', 'invalid-past', 'Feb 29, 2026', 'Austin, TX'),
+  ]);
+  const requested = [];
+  const { leads } = await fetchMlhSchedule({ now, fetchSource: async url => {
+    requested.push(url);
+    if (url === mlhScheduleUrl) return current;
+    if (url === mlhPreviousScheduleUrl) return previous;
+    throw new Error('Synthetic detail timeout');
+  } });
+
+  assert.deepEqual(leads.map(({ id, details }) => [id, details.startsOn]), [
+    [`${mlhScheduleSourceId}-shared-series`, '2027-02-06'],
+    [`${mlhScheduleSourceId}-current-past`, '2026-12-20'],
+    [`${mlhScheduleSourceId}-2026-shared-series`, '2026-08-01'],
+  ]);
+  assert.equal(requested.includes(`${origin}/events/outside-window`), false);
+  assert.equal(requested.includes(`${origin}/events/invalid-past`), false);
+});
+
+test('an unreadable previous schedule does not fail current season results', async () => {
+  const current = season(2027, [row('Current Build', 'current-build', 'Feb 6, 2027', 'Phoenix, AZ')]);
+  const { leads } = await fetchMlhSchedule({ now: new Date('2027-01-15T12:00:00Z'), fetchSource: async url => {
+    if (url === mlhScheduleUrl) return current;
+    if (url === mlhPreviousScheduleUrl) throw new Error('Synthetic missing prior season');
+    throw new Error('No detail fixture');
+  } });
+  assert.deepEqual(leads.map(lead => lead.id), [`${mlhScheduleSourceId}-current-build`]);
+});
+
+test('MLH caps organizer detail requests for in-window past rows across both schedules', async () => {
+  const now = new Date('2027-01-15T12:00:00Z');
+  const currentPast = Array.from({ length: 100 }, (_, index) =>
+    row(`Current Past ${index}`, `current-past-${index}`, 'Aug 1, 2026', 'Reno, NV'));
+  const previousPast = Array.from({ length: 100 }, (_, index) =>
+    row(`Previous Past ${index}`, `previous-past-${index}`, 'Jul 1, 2026', 'Boston, MA'));
+  let detailRequests = 0;
+  const { leads } = await fetchMlhSchedule({ now, fetchSource: async url => {
+    if (url === mlhScheduleUrl) return season(2027, [], currentPast);
+    if (url === mlhPreviousScheduleUrl) return season(2026, [], previousPast);
+    detailRequests++;
+    throw new Error('Synthetic detail timeout');
+  } });
+  assert.equal(detailRequests, 180);
+  assert.equal(leads.length, 200);
 });
