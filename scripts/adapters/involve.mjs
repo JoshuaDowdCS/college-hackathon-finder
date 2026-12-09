@@ -130,6 +130,13 @@ function normalizedName(value) {
   return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
+function subtractUtcCalendarYear(date) {
+  const year = date.getUTCFullYear() - 1;
+  const month = date.getUTCMonth();
+  const day = Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+  return new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+}
+
 export function makeInvolveSource(configuration, { fetchSource = fetchText } = {}) {
   const { id, campusId, campusName, providerCampusName = campusName, slug, state, timeZone } = config.parse(configuration);
   const campusKey = normalizedName(providerCampusName);
@@ -166,6 +173,8 @@ export function makeInvolveSource(configuration, { fetchSource = fetchText } = {
       }
 
       const today = localDate(now);
+      const utcToday = now.toISOString().slice(0, 10);
+      const previousYearStart = subtractUtcCalendarYear(now);
       const through = new Date(Date.parse(`${today}T00:00:00Z`) + horizonDays * 86_400_000)
         .toISOString().slice(0, 10);
       const rows = eventsPayload.parse(JSON.parse(await fetchSource(url, { timeoutMs: 5000 })));
@@ -188,7 +197,10 @@ export function makeInvolveSource(configuration, { fetchSource = fetchText } = {
 
         const start = new Date(data.startDateTimeUtc);
         const startsOn = localDate(start);
-        if (data.hasEventEnded || startsOn < today || startsOn >= through) continue;
+        const startsOnUtc = start.toISOString().slice(0, 10);
+        const isPriorYear = startsOnUtc >= previousYearStart && startsOnUtc < utcToday;
+        if ((data.hasEventEnded && startsOnUtc >= utcToday) ||
+            (!isPriorYear && startsOn < today) || startsOn >= through) continue;
         const end = data.endDateTimeUtc ? new Date(data.endDateTimeUtc) : null;
         if (end && end < start) continue;
 
