@@ -246,8 +246,8 @@ test('directory rows with the same root organizer and date keep the second title
   const result = combineDiscovery({
     verified:[],
     archiveLeads:[
-      {id:'hackathon-listings-first',title:'Alpha Hack',source_url:'https://directory.example.org/listings.json',details:{startsOn:'2027-04-01',organizerCandidate:'https://organizer.example.edu/'}},
-      {id:'collegiate-hackathons-second',title:'Beta Hack',source_url:'https://another-directory.example.org/events.json',details:{startsOn:'2027-04-01',organizerCandidate:'https://organizer.example.edu/'}},
+      {id:'hackathon-listings-first',title:'Alpha Hack',source_url:'https://organizer.example.edu/',details:{startsOn:'2027-04-01',organizerCandidate:'https://organizer.example.edu/'}},
+      {id:'collegiate-hackathons-second',title:'Beta Hack',source_url:'https://organizer.example.edu/',details:{startsOn:'2027-04-01',organizerCandidate:'https://organizer.example.edu/'}},
     ],
     from:'2027-01-01',through:'2027-12-31',
   });
