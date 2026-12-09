@@ -158,6 +158,18 @@ test('Hack Club rejects failed HTTPS probes and accepts one verified same-host H
   ]);
 });
 
+test('Hack Club rejects non-redirect 3xx status codes even when Location is present', async () => {
+  for (const statusCode of [300, 304, 305, 306]) {
+    const probes = [];
+    const source = makeHackClubHackathonsSource({
+      fetchSource: async () => JSON.stringify([{ ...event, website: 'http://fixture-hackathon.org/apply' }]),
+      probeOrganizer: async url => { probes.push(url); return { statusCode, location: '/events/fixture' }; },
+    });
+    assert.deepEqual(await source.fetchLeads(new Date('2027-01-01T12:00:00Z')), []);
+    assert.equal(probes.length, 1);
+  }
+});
+
 test('Hack Club rejects cross-host, HTTP-target, and second-hop HTTPS redirects', async () => {
   for (const firstLocation of [
     'https://other-hackathon.org/apply',
@@ -191,14 +203,19 @@ test('Hack Club rotates bounded HTTP validation across refresh dates and keeps d
     probeOrganizer: async url => { probes.push(url); return { statusCode: 200 }; },
   });
   const validated = new Set();
-  for (let day = 0; day < httpCount; day += 1) {
+  const dailyBatches = [];
+  for (let day = 0; day < 3; day += 1) {
     const previousProbeCount = probes.length;
     const now = new Date(Date.UTC(2027, 0, 1 + day, 12));
     const leads = await source.fetchLeads(now);
+    const batch = probes.slice(previousProbeCount);
+    dailyBatches.push(batch);
     assert.equal(leads.some(lead => lead.id === `${hackClubSourceId}-directhttps`), true);
-    assert.ok(probes.length - previousProbeCount <= hackClubHttpOrganizerCheckLimit);
+    assert.ok(batch.length <= hackClubHttpOrganizerCheckLimit);
     assert.ok(leads.length <= hackClubHttpOrganizerCheckLimit + 1);
-    for (const url of probes.slice(previousProbeCount)) validated.add(url);
+    for (const url of batch) validated.add(url);
   }
+  assert.equal(new Set([...dailyBatches[0], ...dailyBatches[1]]).size, httpCount,
+    'the first two batches cover all 12 URLs without repeating a seven-URL overlap');
   assert.equal(validated.size, httpCount);
 });

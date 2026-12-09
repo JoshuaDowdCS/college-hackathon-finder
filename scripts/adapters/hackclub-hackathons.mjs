@@ -136,9 +136,10 @@ export function makeHackClubHackathonsSource({ fetchSource = fetchText, probeOrg
         .filter(website => typeof website === 'string' && website.trim().toLowerCase().startsWith('http:')))]
         .map(website => [website, upgradeHttpOrganizer(website)])
         .filter(([, upgraded]) => upgraded);
-      const start = httpUrls.length ? Math.floor(now.getTime() / 86_400_000) % httpUrls.length : 0;
-      const checkCount = Math.min(httpUrls.length, hackClubHttpOrganizerCheckLimit);
-      const scheduledHttpUrls = Array.from({ length: checkCount }, (_, offset) => httpUrls[(start + offset) % httpUrls.length]);
+      const start = httpUrls.length
+        ? (Math.floor(now.getTime() / 86_400_000) * hackClubHttpOrganizerCheckLimit) % httpUrls.length
+        : 0;
+      const scheduledHttpUrls = httpUrls.slice(start, start + hackClubHttpOrganizerCheckLimit);
       const organizerUrls = new Map();
       for (let offset = 0; offset < scheduledHttpUrls.length; offset += httpOrganizerConcurrency) {
         await Promise.all(scheduledHttpUrls.slice(offset, offset + httpOrganizerConcurrency).map(async ([original]) => {
