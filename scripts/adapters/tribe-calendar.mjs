@@ -140,7 +140,7 @@ export function makeTribeCalendarSource(config, { fetchSource = fetchPublicEduTe
             (!hackathonTitle.test(data.title) && !metadataMatch) || supportTitle.test(data.title)) continue;
         const startsOn = datePart(data.start_date);
         const endsOn = data.end_date ? datePart(data.end_date) : null;
-        if (!startsOn || startsOn < priorStart || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
+        if (!startsOn || startsOn < priorStart || startsOn > through || (endsOn && endsOn < startsOn)) continue;
         const eventUrl = new URL(data.url);
         if (eventUrl.protocol !== 'https:' && eventUrl.protocol !== 'http:') continue;
         if (eventUrl.hostname !== base.hostname || eventUrl.port) continue;
