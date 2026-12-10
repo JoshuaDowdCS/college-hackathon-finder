@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fetchMlhSchedule, mlhPreviousScheduleUrl, mlhScheduleSourceId, mlhScheduleUrl } from '../scripts/adapters/mlh-schedule.mjs';
+import { fetchMlhSchedule, mlhPreviousScheduleUrl, mlhScheduleSourceId, mlhScheduleUrl, mlhSitemapUrl } from '../scripts/adapters/mlh-schedule.mjs';
 
 const origin = 'https://www.mlh.com';
 const schedule = (...rows) => [
@@ -47,7 +47,7 @@ test('MLH schedule adds previously unseen U.S. leads with explicit dates and org
 
   const { leads, withdrawnIds } = await fetchMlhSchedule({ existingLeads: [{ id: 'mlh-2027-legacy' }], fetchSource });
   assert.deepEqual(withdrawnIds, [`${mlhScheduleSourceId}-legacy`, `${mlhScheduleSourceId}-ambiguous`]);
-  assert.deepEqual(requested, [mlhScheduleUrl, mlhPreviousScheduleUrl, `${origin}/events/campus_build`, `${origin}/events/ambiguous`]);
+  assert.deepEqual(requested, [mlhScheduleUrl, mlhPreviousScheduleUrl, `${origin}/events/campus_build`, `${origin}/events/ambiguous`, mlhSitemapUrl]);
   assert.equal(leads.length, 1);
   assert.equal(leads[0].title, 'Campus_Innovation | Build');
   assert.equal(leads[0].id, `${mlhScheduleSourceId}-campus_build`);
@@ -164,6 +164,7 @@ test('MLH caps organizer detail requests for in-window past rows across both sch
   const { leads } = await fetchMlhSchedule({ now, fetchSource: async url => {
     if (url === mlhScheduleUrl) return season(2027, [], currentPast);
     if (url === mlhPreviousScheduleUrl) return season(2026, [], previousPast);
+    if (url === mlhSitemapUrl) return '<urlset></urlset>';
     detailRequests++;
     throw new Error('Synthetic detail timeout');
   } });
