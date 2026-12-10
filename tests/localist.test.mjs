@@ -232,8 +232,50 @@ test('Localist keeps coming-year leads when the optional prior-year page fails',
   });
   const { leads } = await makeLocalistSource(source, { terms: ['hackathon'] })
     .fetchLeads(new Date('2027-01-02T12:00:00Z'));
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
   assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-73']);
+});
+
+test('Localist retries one transient 5xx once for a fixed source', async () => {
+  const requests = [];
+  const adapter = makeLocalistSource(source, {
+    terms: ['hackathon'],
+    async fetchSource(url) {
+      requests.push(url);
+      if (requests.length === 1) throw new Error('HTTP 503');
+      return response([listing({ id: 74 })]);
+    },
+  });
+  const { leads } = await adapter.fetchLeads(new Date('2027-01-02T12:00:00Z'));
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0], requests[1]);
+  assert.deepEqual(leads.map(lead => lead.id), ['campus-fixture-74']);
+});
+
+test('Localist fails after one retry and does not retry other statuses or speculative sources', async () => {
+  let attempts = 0;
+  const failing = makeLocalistSource(source, {
+    terms: ['hackathon'],
+    async fetchSource() { attempts += 1; throw new Error('HTTP 503'); },
+  });
+  await assert.rejects(failing.fetchLeads(new Date('2027-01-02T12:00:00Z')), /HTTP 503/);
+  assert.equal(attempts, 2);
+
+  attempts = 0;
+  const rejected = makeLocalistSource(source, {
+    terms: ['hackathon'],
+    async fetchSource() { attempts += 1; throw new Error('HTTP 429'); },
+  });
+  await assert.rejects(rejected.fetchLeads(new Date('2027-01-02T12:00:00Z')), /HTTP 429/);
+  assert.equal(attempts, 1);
+
+  attempts = 0;
+  const speculative = makeLocalistSource({ ...source, id: 'localist-auto-100001-root' }, {
+    terms: ['hackathon'], speculative: true,
+    async fetchSource() { attempts += 1; throw new Error('HTTP 503'); },
+  });
+  await assert.rejects(speculative.fetchLeads(new Date('2027-01-02T12:00:00Z')), /HTTP 503/);
+  assert.equal(attempts, 1);
 });
 
 test('Localist clamps leap-day anniversaries for the UTC calendar-year intervals', async t => {

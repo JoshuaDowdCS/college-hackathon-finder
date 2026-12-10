@@ -58,6 +58,8 @@ const movedEvent = /^\[?(?:canceled|cancelled|postponed)\b/i;
 const withdrawnStatuses = ['canceled', 'cancelled', 'postponed'];
 const soldOutStatus = /^sold[\s_-]*out$/i;
 const soldOutTitle = /^\[?sold out\b/i;
+const transientHttpFailure = /^HTTP 5\d\d$/;
+const localistRetryDelayMs = 250;
 
 function shiftCalendarYear(value, years) {
   const [year, month, date] = value.split('-').map(Number);
@@ -208,6 +210,18 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
       const queries = terms.map(search => ({ search, page: 1, eventsSeen: 0, expectedItems: undefined, expectedPages: undefined }));
       let pagesFetched = 0;
       let previousYearError;
+      let transientRetryUsed = false;
+      const fetchPage = async requestUrl => {
+        try {
+          return await fetchSource(requestUrl);
+        } catch (error) {
+          // Keep the retry off the broad speculative campus cohort to protect refresh time.
+          if (speculative || transientRetryUsed || !transientHttpFailure.test(String(error?.message ?? error))) throw error;
+          transientRetryUsed = true;
+          await new Promise(resolve => setTimeout(resolve, localistRetryDelayMs));
+          return fetchSource(requestUrl);
+        }
+      };
 
       searchTermsLoop: for (const [queryIndex, query] of queries.entries()) {
         const queryLeads = new Map();
@@ -224,7 +238,7 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
           });
           let body;
           try {
-            body = await fetchSource(request.href);
+            body = await fetchPage(request.href);
           } catch (error) {
             const message = String(error?.message ?? error);
             if (speculative && (/^HTTP (?:3\d\d|401|403|404|405)$/.test(message) ||
@@ -283,7 +297,7 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
           });
           pagesFetched += 1;
           try {
-            const response = parseLocalistPage(await fetchSource(request.href), source, previousRange);
+            const response = parseLocalistPage(await fetchPage(request.href), source, previousRange);
             if (response.current !== 1 ||
                 (response.nextPage !== undefined && response.nextPage !== null && response.nextPage !== 2) ||
                 (response.totalPages !== undefined && response.totalPages > maxPages) ||
