@@ -170,7 +170,9 @@ export function makeLiveWhaleSource(campus, {
         body = await requestPacer(() => fetchSource(requestUrl(endpoint, term, range, stateProgress.page), { timeoutMs: 5000 }));
       } catch (error) {
         const message = String(error?.message ?? error);
-        if (!stateProgress.supported && stateProgress.termIndex === 0 && stateProgress.page === 1 && /^HTTP (?:401|403|404|405)$/.test(message)) {
+        const missingHost = ['ENOTFOUND', 'ENODATA'].includes(error?.code);
+        if (!stateProgress.supported && stateProgress.termIndex === 0 && stateProgress.page === 1 &&
+            (/^HTTP (?:401|403|404|405)$/.test(message) || missingHost)) {
           return { leads: [], unsupported: true, liveWhaleProgress: { expectedVersion, progress: { ...stateProgress, complete: true } } };
         }
         throw error;
