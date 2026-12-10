@@ -21,11 +21,13 @@ const fixtureCampuses = (count = 100) => Array.from({ length: count }, (_, index
   timeZone: 'America/Chicago',
 }));
 
-test('Tavily activation requires both a secret and an explicit live switch', () => {
+test('Tavily activation requires a key, explicit live switch, and free-plan attestation', () => {
   assert.equal(tavilyLiveKey({}), null);
   assert.equal(tavilyLiveKey({ TAVILY_API_KEY: 'secret' }), null);
   assert.equal(tavilyLiveKey({ TAVILY_SEARCH_LIVE: '1' }), null);
-  assert.equal(tavilyLiveKey({ TAVILY_API_KEY: ' secret ', TAVILY_SEARCH_LIVE: '1' }), 'secret');
+  assert.equal(tavilyLiveKey({ TAVILY_API_KEY: 'secret', TAVILY_SEARCH_LIVE: '1' }), null);
+  assert.equal(tavilyLiveKey({ TAVILY_API_KEY: 'secret', TAVILY_FREE_PLAN_CONFIRMED: '1' }), null);
+  assert.equal(tavilyLiveKey({ TAVILY_API_KEY: ' secret ', TAVILY_SEARCH_LIVE: '1', TAVILY_FREE_PLAN_CONFIRMED: '1' }), 'secret');
   assert.equal(tavilyLiveKey({ TAVILY_API_KEY: 'secret', TAVILY_SEARCH_LIVE: 'true' }), null);
   assert.equal(tavilyMonthlyQueryLimit({ TAVILY_SEARCH_MONTHLY_LIMIT: '1' }), 1);
   assert.equal(tavilyMonthlyQueryLimit({ TAVILY_SEARCH_MONTHLY_LIMIT: '2000' }), 1000);
@@ -33,6 +35,28 @@ test('Tavily activation requires both a secret and an explicit live switch', () 
   assert.equal(tavilyMaxPerRefresh({ TAVILY_SEARCH_MAX_PER_REFRESH: '2' }), 2);
   assert.equal(tavilyMaxPerRefresh({ TAVILY_SEARCH_MAX_PER_REFRESH: '80' }), 8);
   assert.equal(tavilyMaxPerRefresh({}), 8);
+});
+
+test('a key with LIVE but no free-plan attestation makes no request', async () => {
+  let requests = 0;
+  const campus = { campusId: '970001', campusName: 'Fixture University', state: 'IL', origin: 'https://campus.example.edu/', timeZone: 'America/Chicago' };
+  const fetchSearch = async () => {
+    requests += 1;
+    return JSON.stringify({ results: [] });
+  };
+  const source = makeTavilyCampusSearchSource(campus, {
+    fetchSearch,
+    env: { TAVILY_API_KEY: 'paid-looking-key', TAVILY_SEARCH_LIVE: '1' },
+  });
+  assert.deepEqual(await source.fetchLeads(), { leads: [], unsupported: true });
+  assert.equal(requests, 0);
+
+  const confirmedSource = makeTavilyCampusSearchSource(campus, {
+    fetchSearch,
+    env: { TAVILY_API_KEY: 'synthetic-key', TAVILY_SEARCH_LIVE: '1', TAVILY_FREE_PLAN_CONFIRMED: '1' },
+  });
+  assert.deepEqual(await confirmedSource.fetchLeads(), { withdrawnIds: [], leads: [] });
+  assert.equal(requests, 1);
 });
 
 test('Tavily pilot selection is stable and spans eligible regions and school levels', () => {

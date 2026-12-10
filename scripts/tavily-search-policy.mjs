@@ -7,7 +7,8 @@ export const tavilyBudgetExhausted = Symbol('Tavily Search monthly free quota ex
 
 export function tavilyLiveKey(env = process.env) {
   const key = env.TAVILY_API_KEY?.trim();
-  return key && env.TAVILY_SEARCH_LIVE?.trim() === '1' ? key : null;
+  const freePlanConfirmed = env.TAVILY_FREE_PLAN_CONFIRMED?.trim() === '1';
+  return key && env.TAVILY_SEARCH_LIVE?.trim() === '1' && freePlanConfirmed ? key : null;
 }
 
 export function tavilyMonthlyQueryLimit(env = process.env) {

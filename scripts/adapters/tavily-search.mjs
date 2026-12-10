@@ -71,6 +71,7 @@ export function makeTavilyCampusSearchSource(config, {
   fetchPage = url => fetchPublicHttpsText(url, { timeoutMs: 2500 }),
   fetchSearch = fetchText,
   metrics,
+  env = process.env,
 } = {}) {
   const campus = configSchema.parse(config);
   const campusUrl = new URL(publicUrl.parse(campus.origin));
@@ -84,7 +85,7 @@ export function makeTavilyCampusSearchSource(config, {
     allowEmpty: true,
     preserveResultFragments: true,
     async fetchLeads(now = new Date()) {
-      const key = tavilyLiveKey();
+      const key = tavilyLiveKey(env);
       if (!search && !key) return { leads: [], unsupported: true };
       const escapedName = campus.campusName.replace(/[\\"]/g, '\\$&');
       const query = `"${escapedName}" hackathon`;
