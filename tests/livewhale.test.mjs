@@ -66,6 +66,30 @@ test('LiveWhale source uses one exact events host, v2 endpoint and bounded query
   assert.equal(result.leads[0].sourceUrl, 'https://events.fixture.edu/events/17');
 });
 
+test('coverage window uses the UTC date near midnight regardless of campus timezone', async () => {
+  let request;
+  const source = makeLiveWhaleSource(campus, {
+    paceRequest: operation => operation(),
+    async fetchSource(input) { request = new URL(input); return document([]); },
+  });
+  await source.fetchLeads(new Date('2027-01-02T00:30:00Z'));
+  assert.match(request.pathname, /\/start_date\/2026-01-02\/end_date\/2028-01-02\//);
+});
+
+test('coverage window includes its through-date and excludes the following day', async () => {
+  const source = makeLiveWhaleSource(campus, {
+    paceRequest: operation => operation(),
+    async fetchSource() {
+      return document([
+        event({ id: 1, date_dt: '2028-01-01 10:30:00' }),
+        event({ id: 2, date_dt: '2028-01-02 10:30:00' }),
+      ]);
+    },
+  });
+  const result = await source.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+  assert.deepEqual(result.leads.map(lead => lead.id), ['livewhale-123456-1']);
+});
+
 test('search advances only after an events document and uses the specified term order', async () => {
   const requested = [];
   let call = 0;
