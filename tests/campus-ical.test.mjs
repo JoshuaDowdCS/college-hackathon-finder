@@ -98,6 +98,18 @@ test('campus page discovery recognizes explicit event links with opaque CMS path
   assert.deepEqual(discoverCalendarPages(markup, homepage), ['https://www.fixture.edu/page.aspx']);
 });
 
+test('campus page discovery follows an opaque link labeled through aria-labelledby', () => {
+  const markup = `<span id="event-link-label">Campus Events</span>
+    <a href="/page.aspx?id=51" aria-labelledby="event-link-label">Open</a>`;
+  assert.deepEqual(discoverCalendarPages(markup, homepage), ['https://www.fixture.edu/page.aspx']);
+});
+
+test('campus page discovery ignores an aria-labelledby label unrelated to events', () => {
+  const markup = `<span id="program-link-label">Academic Programs</span>
+    <a href="/page.aspx?id=52" aria-labelledby="program-link-label">Open</a>`;
+  assert.deepEqual(discoverCalendarPages(markup, homepage), []);
+});
+
 test('campus page discovery does not borrow labels across nested or unclosed anchors', () => {
   const markup = `<a href="/academics"><a href="/programs">Events</a></a>
     <a href="/degree">unclosed link <a href="/student-life">Student Life</a>`;

@@ -62,6 +62,53 @@ function* anchorTags(markup, maxLabelLength) {
   }
 }
 
+function referencedAccessibleLabels(markup, requestedIds, maxLabelLength = 512) {
+  if (!requestedIds.size) return new Map();
+  const labels = new Map();
+  const stack = [];
+  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+  const token = /<!--[\s\S]*?-->|<![^>]*>|<\/?[a-z][^>]*>|[^<]+/gi;
+  let count = 0;
+  for (const match of markup.matchAll(token)) {
+    if (++count > 100_000) break;
+    const raw = match[0];
+    if (raw.startsWith('<!--') || raw.startsWith('<!')) continue;
+    if (raw.startsWith('</')) {
+      const name = /^<\/\s*([a-z][a-z0-9:-]*)\s*>$/i.exec(raw)?.[1]?.toLowerCase();
+      if (name && stack.at(-1)?.name === name) stack.pop();
+      continue;
+    }
+    if (raw.startsWith('<')) {
+      const name = /^<\s*([a-z][a-z0-9:-]*)\b/i.exec(raw)?.[1]?.toLowerCase();
+      if (!name) continue;
+      const attrs = attributes(raw);
+      const id = attrs.get('id');
+      const target = id && requestedIds.has(id) && !labels.has(id) ? { id, text: '' } : null;
+      if (target) labels.set(id, target);
+      const parentSkip = stack.some(item => item.skipText);
+      if (!voidTags.has(name) && !/\/\s*>$/.test(raw)) {
+        if (stack.length >= 128) break;
+        stack.push({ name, target, skipText: parentSkip || name === 'script' || name === 'style' });
+      }
+      continue;
+    }
+    if (stack.some(item => item.skipText)) continue;
+    const text = decodeHtml(raw).replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    for (const item of stack) {
+      if (item.target && item.target.text.length < maxLabelLength) {
+        item.target.text = `${item.target.text} ${text}`.trim().slice(0, maxLabelLength);
+      }
+    }
+  }
+  return new Map([...labels].map(([id, item]) => [id, item.text]));
+}
+
+function ariaLabelledBy(attrs, labels) {
+  return (attrs.get('aria-labelledby') ?? '').trim().split(/\s+/).slice(0, 8)
+    .map(id => labels.get(id) ?? '').filter(Boolean).join(' ').slice(0, 512);
+}
+
 function directFeed(url, type, candidateHost, { explicitIcal = false } = {}) {
   const base = baseHost(candidateHost);
   const host = url.hostname.toLowerCase();
@@ -173,7 +220,15 @@ export function discoverCalendarPages(markup, homepage, { limit = maxCampusPages
   const base = baseHost(page.hostname);
   if (page.protocol !== 'https:' || !base) throw new Error('Invalid campus homepage');
   const pages = new Map();
-  for (const { tag, label: anchorLabel } of anchorTags(markup, 512)) {
+  const anchors = [...anchorTags(markup, 512)];
+  const requestedIds = new Set();
+  for (const { tag } of anchors) {
+    for (const id of (attributes(tag).get('aria-labelledby') ?? '').trim().split(/\s+/).slice(0, 8)) {
+      if (id && requestedIds.size < 64) requestedIds.add(id);
+    }
+  }
+  const accessibleLabels = referencedAccessibleLabels(markup, requestedIds);
+  for (const { tag, label: anchorLabel } of anchors) {
     const attrs = attributes(tag);
     const value = attrs.get('href');
     if (!value) continue;
@@ -182,7 +237,7 @@ export function discoverCalendarPages(markup, homepage, { limit = maxCampusPages
     const host = target.hostname.toLowerCase();
     if (target.protocol !== 'https:' || target.port || target.username || target.password ||
         !(host === base || host.endsWith(`.${base}`))) continue;
-    const label = `${attrs.get('aria-label') ?? ''} ${attrs.get('title') ?? ''} ${anchorLabel.replace(/<[^>]*>/g, ' ')}`;
+    const label = `${attrs.get('aria-label') ?? ''} ${ariaLabelledBy(attrs, accessibleLabels)} ${attrs.get('title') ?? ''} ${anchorLabel.replace(/<[^>]*>/g, ' ')}`;
     const eventPath = /(?:^|[\/_-])(?:events?|calendars?|activities|happenings|student[-_]?life|campus[-_]?life)(?:[\/_\-.]|$)/i.test(target.pathname);
     const decodedLabel = decodeHtml(label);
     const eventLabel = /\b(?:events?|calendar|what(?:'|’)s on|happenings|activities|student life|campus life)\b/i.test(decodedLabel);
