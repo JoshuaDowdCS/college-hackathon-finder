@@ -112,7 +112,7 @@ export function pickBraveCampusHits(payload, campusHost) {
 }
 
 const titleKey = title => title.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const leadIdFor = (sourceId, sourceUrl) =>
+export const leadIdFor = (sourceId, sourceUrl) =>
   `${sourceId}-${createHash('sha256').update(sourceUrl).digest('hex').slice(0, 24)}`;
 
 function titlesIdentifyHit(hitTitle, eventTitle) {
@@ -137,7 +137,7 @@ function matchesHitIdentity(hit, title, declaredUrl) {
   } catch { return false; }
 }
 
-function eventEvidence(html, source, hit, now) {
+export function eventEvidence(html, source, hit, now) {
   const { scripts, visibleText } = readEventPageMarkup(html);
   const campusName = titleKey(source.campusName);
   const campusHost = new URL(source.origin).hostname.split('.').slice(-2).join('.');
@@ -157,7 +157,7 @@ function eventEvidence(html, source, hit, now) {
   return { leads: leads.filter(matchesCampus), canceledEvents: canceledEvents.filter(matchesCampus) };
 }
 
-function evidenceForHit(page, hit) {
+export function evidenceForHit(page, hit) {
   const matches = page.leads.filter(lead => matchesHitIdentity(hit, lead.title, lead.declaredUrl));
   const canceled = page.canceledEvents.filter(event => matchesHitIdentity(hit, event.title, event.declaredUrl));
   if (matches.length === 1 && !canceled.length) return { kind: 'dated', lead: matches[0] };

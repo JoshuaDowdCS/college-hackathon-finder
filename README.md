@@ -73,9 +73,18 @@ withdrawal stays in the archive and leaves search.
 
 ### Search cost policy
 
-Paid web search remains disabled so the project operates at $0. Do not set
-Brave credentials, the live switch, a query budget, or retention authorization.
-The refresh uses the public event directories and campus feeds described above.
+Brave web search remains disabled. Tavily Search is also disabled by default;
+it runs only when a user supplies `TAVILY_API_KEY` and explicitly sets
+`TAVILY_SEARCH_LIVE=1` and `TAVILY_FREE_PLAN_CONFIRMED=1`. Set the confirmation
+only after verifying the key is for a dedicated, no-card free plan with PAYG
+disabled. This attestation is required because the local query cap cannot
+prevent account charges if the key can access paid usage. Finder also limits
+database reservations to at most 1,000 basic queries per UTC month, and
+`TAVILY_SEARCH_MONTHLY_LIMIT` can lower that ceiling.
+The per-refresh default is eight queries and can be lowered with
+`TAVILY_SEARCH_MAX_PER_REFRESH`. The local cap cannot account for requests made
+by other services using the same account. No Tavily credentials, live switch,
+or free-plan confirmation are included in this project.
 
 With `--include-leads`, the command still returns the verified catalog in
 `events` and adds `discovery.leadCandidates` from automated sources in

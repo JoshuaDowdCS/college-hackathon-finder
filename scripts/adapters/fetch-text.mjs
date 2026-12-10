@@ -5,9 +5,11 @@ import { StringDecoder } from 'node:string_decoder';
 
 const maxBytes = 2_000_000;
 
-export async function fetchText(url, { timeoutMs = 12000, headers, byteLimit = maxBytes } = {}) {
+export async function fetchText(url, { timeoutMs = 12000, headers, byteLimit = maxBytes, method = 'GET', body } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12000 || !Number.isSafeInteger(byteLimit) || byteLimit < 1 || byteLimit > maxBytes) throw new RangeError('Invalid discovery timeout');
   const response = await fetch(url, {
+    method,
+    ...(body === undefined ? {} : { body }),
     headers,
     redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),

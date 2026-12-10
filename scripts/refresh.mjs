@@ -14,6 +14,10 @@ import { initialLiveWhaleProgress, liveWhaleRequestIntervalMs, makeLiveWhaleSour
 import { braveLiveKey, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot } from './brave-search-policy.mjs';
 import { makeBraveCampusSearchSources } from './brave-refresh.mjs';
 import { braveCampusSourceId } from './adapters/brave-search.mjs';
+import { tavilyLiveKey, tavilyMonthlyQueryLimit } from './tavily-search-policy.mjs';
+import { loadTavilyPilot, completeTavilyPilot } from './tavily-search-policy.mjs';
+import { makeTavilyCampusSearchSources } from './tavily-search-refresh.mjs';
+import { tavilyCampusSourceId } from './adapters/tavily-search.mjs';
 import { listCampusInvolveCandidates, campusLocalistOrigins, campusCalendarAttemptIsCoolingDown, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
 import { planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
 import { launchPacedLiveWhaleRequest, maskIncompleteLiveWhaleHealth, reserveLiveWhaleCampus, selectLiveWhaleRequestBatch } from './livewhale-state.mjs';
@@ -61,6 +65,9 @@ const braveMetrics = { queries: 0, pageRequests: 0, pageFailures: 0, budgetExhau
 const braveEnabled = Boolean(braveLiveKey());
 const braveMonthlyLimit = braveEnabled ? braveMonthlyQueryLimit() : null;
 const braveDeadline = Date.now() + 90_000;
+const tavilyEnabled = Boolean(tavilyLiveKey());
+const tavilyMonthlyLimit = tavilyEnabled ? tavilyMonthlyQueryLimit() : null;
+const tavilyMetrics = { queries: 0, pageRequests: 0, pageFailures: 0, budgetExhausted: false };
 let campusSearchPending = 0;
 let pilotSize = 0;
 let pilotCompletedAt = null;
@@ -71,7 +78,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const nowMs = now.getTime();
   const { rows: healthRows } = await db.query(`SELECT id,last_attempt,last_success,consecutive_failures,error
     FROM research.source_health WHERE id LIKE 'involve-%' OR id LIKE 'tribe-%' OR id LIKE 'livewhale-%' OR id LIKE 'localist-auto-%'
-      OR id LIKE 'ics-auto-%' OR id LIKE 'websearch-%'`);
+      OR id LIKE 'ics-auto-%' OR id LIKE 'websearch-%' OR id LIKE 'tavily-search-%'`);
   const health = new Map(healthRows.map(row => [row.id, row]));
   const { rows: liveWhaleProgressRows } = await db.query(`SELECT campus_id,version,progress,reservation_token,reserved_at,updated_at
     FROM research.livewhale_progress`);
@@ -83,6 +90,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const candidates = listCampusInvolveCandidates(rows);
   const cohortHealth = maskIncompleteLiveWhaleHealth(health, candidates, liveWhaleProgressByCampus);
   const pilot = await loadBravePilot(db, candidates, now);
+  const tavilyPilot = tavilyEnabled ? await loadTavilyPilot(db, candidates, now) : { campusIds: [], startedAt: null, completedAt: null };
   pilotCompletedAt = pilot.completedAt ?? null;
   const searchHealth = campusId => health.get(braveCampusSourceId(campusId));
   const searchComplete = campusId => {
@@ -118,6 +126,11 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const campusSearchSources = makeBraveCampusSearchSources({
     candidates: pilotCampuses, pilot, health, enabled: braveEnabled, monthlyLimit: braveMonthlyLimit,
     metrics: braveMetrics, deadline: braveDeadline, now,
+  });
+  const tavilyPilotCampuses = tavilyPilot.completedAt ? [] : candidates.filter(campus => tavilyPilot.campusIds.includes(campus.campusId));
+  const tavilySearchSources = makeTavilyCampusSearchSources({
+    candidates: tavilyPilotCampuses, pilot: tavilyPilot, health, enabled: tavilyEnabled,
+    monthlyLimit: tavilyMonthlyLimit, metrics: tavilyMetrics, now,
   });
   const confirmed = selectCampusCalendarRetries(candidates, health, 'involve', { now, limit: campusInvolveConfirmedLimit });
   const confirmedTribe = selectCampusCalendarRetries(candidates, health, 'tribe', { now, limit: 4 });
@@ -216,9 +229,12 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     campusIcsSources,
     liveWhaleSources,
     campusSearchSources,
+    tavilySearchSources,
   ]));
   if (pilotSize && !pilotCompletedAt) pilotCompletedAt = await completeBravePilot(db);
-  return refreshed;
+  const tavilyPilotCompletedAt = tavilyEnabled && tavilyPilot.campusIds.length && !tavilyPilot.completedAt
+    ? await completeTavilyPilot(db) : tavilyPilot.completedAt;
+  return { ...refreshed, tavilyPilotCompletedAt };
 });
 const checksCompleted = result.sources.filter(source => source.source.startsWith('websearch-') && source.status === 'ok').length;
 console.log(JSON.stringify({
@@ -233,6 +249,16 @@ console.log(JSON.stringify({
     checksCompleted,
     checksPending: pilotCompletedAt ? 0 : Math.max(0, campusSearchPending - checksCompleted),
     estimatedCostUsd: Number((braveMetrics.queries * braveRequestPriceUsd).toFixed(3)),
+  },
+  tavilySearch: {
+    enabled: tavilyEnabled,
+    pilotSize: tavilyEnabled ? 100 : 0,
+    completedAt: result.tavilyPilotCompletedAt,
+    status: !tavilyEnabled ? 'disabled' : result.tavilyPilotCompletedAt ? 'complete' :
+      tavilyMetrics.budgetExhausted ? 'free-quota-exhausted' : 'in-progress',
+    ...tavilyMetrics,
+    monthlyQueryLimit: tavilyMonthlyLimit,
+    estimatedCostUsd: 0,
   },
 }));
 if (result.status !== 'ok') process.exitCode = 1;
