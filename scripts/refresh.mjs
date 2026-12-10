@@ -1,5 +1,5 @@
 import { database } from './db.mjs';
-import { fetchMlh, sourceId, sourceUrl } from './adapters/mlh.mjs';
+import { fetchMlh, fetchPreviousMlhSeason, mlhPreviousHtmlSourceId, mlhPreviousHtmlUrl, sourceId, sourceUrl } from './adapters/mlh.mjs';
 import { fetchMlhSchedule, mlhScheduleSourceId, mlhScheduleUrl } from './adapters/mlh-schedule.mjs';
 import { hackHqSource } from './adapters/hackhq.mjs';
 import { hackathonListingsSource } from './adapters/hackathon-listings.mjs';
@@ -43,6 +43,12 @@ const sources = [
       const existingLeads = await readLegacyMlh().catch(() => []);
       return fetchMlhSchedule({ existingLeads });
     },
+  },
+  {
+    id: mlhPreviousHtmlSourceId,
+    url: mlhPreviousHtmlUrl,
+    allowEmpty: true,
+    fetchLeads: fetchPreviousMlhSeason,
   },
   hackHqSource,
   hackathonListingsSource,
