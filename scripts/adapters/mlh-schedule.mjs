@@ -93,7 +93,7 @@ function sectionRows(lines, section, { required = false, skipInvalid = false, ye
       const countryIsUS = /^(?:US|USA|United States(?: of America)?)$/i.test(locationParts.at(-1));
       const region = locationParts.length > (countryIsUS ? 2 : 1) ? locationParts.at(countryIsUS ? -2 : -1) : null;
       const state = mlhStateCode(region);
-      const needsCountry = region === 'Georgia' && !countryIsUS;
+      const needsCountry = state === 'GA' && !/^[A-Z]{2}$/.test(region ?? '') && !countryIsUS;
       rows.push({ title, slug, url, state, location, format, dates, needsCountry, section, year });
     } catch (error) {
       if (!skipInvalid) throw error;

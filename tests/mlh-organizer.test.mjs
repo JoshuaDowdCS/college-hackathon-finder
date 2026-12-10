@@ -85,6 +85,11 @@ test('MLH platform links fall back to the shortest path on one site and retain t
     publishedUrl,
     markup: '<a href="https://fixturehacks.org/">Home</a><a href="https://sponsor.example.net/">Sponsor</a>',
   }), publishedUrl);
+  assert.equal(await resolver.resolve({
+    eventUrl,
+    publishedUrl,
+    markup: '<a href="https://alpha.co.kr/">Alpha</a><a href="https://beta.co.kr/">Beta</a>',
+  }), publishedUrl);
   const httpPlatform = createMlhOrganizerResolver({ probeOrganizer: async () => ({ statusCode: 200 }) });
   assert.equal(await httpPlatform.resolve({
     eventUrl,

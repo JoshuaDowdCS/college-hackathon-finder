@@ -65,6 +65,7 @@ test('MLH schedule retains date-only evidence when a detail page fails or has no
       row('Calendar Only', 'calendar-only', 'Dec 9, 2027 – Jan 2, 2028', 'Denver, CO'),
       row('One Day', 'one-day', 'Feb 6, 2027', 'Phoenix, AZ'),
       row('Unknown Country', 'unknown-country', 'Feb 7, 2027', 'Example City, Georgia'),
+      row('Lowercase Georgia', 'lowercase-georgia', 'Feb 8, 2027', 'Example City, georgia'),
     );
     if (url.endsWith('/one-day')) return detail({
       venueAddress: { country: 'US', state: 'Arizona' }, websiteUrl: 'http://campus-hack.example.edu',

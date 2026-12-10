@@ -36,11 +36,14 @@ export function isMlhPlatformUrl(input) {
 }
 
 function registrableHost(hostname) {
-  const labels = hostname.toLowerCase().split('.');
-  if (labels.length < 2) return hostname.toLowerCase();
+  const host = hostname.toLowerCase().replace(/^www\./, '');
+  const labels = host.split('.');
+  if (labels.length < 2) return host;
+  const topLevel = labels.at(-1);
   const suffix = labels.slice(-2).join('.');
-  const count = multiLabelPublicSuffixes.has(suffix) && labels.length >= 3 ? 3 : 2;
-  return labels.slice(-count).join('.');
+  if (multiLabelPublicSuffixes.has(suffix) && labels.length >= 3) return labels.slice(-3).join('.');
+  if (topLevel.length === 2) return host;
+  return labels.slice(-2).join('.');
 }
 
 function externalSiteLinks(markup, eventUrl) {
