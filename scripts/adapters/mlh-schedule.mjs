@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { publicUrl, states } from '../../src/model.mjs';
 import { fetchText } from './fetch-text.mjs';
-import { sourceId as legacySourceId } from './mlh.mjs';
+import { mlhStateCode, sourceId as legacySourceId } from './mlh.mjs';
+import { createMlhOrganizerResolver } from './mlh-organizer.mjs';
 
 export const mlhScheduleSourceId = 'mlh-schedule-2027';
 export const mlhScheduleUrl = 'https://www.mlh.com/seasons/2027/events.md';
@@ -17,17 +17,6 @@ const sitemapDetailLimit = 240;
 const sitemapDetailConcurrency = 6;
 const sitemapDetailTimeoutMs = 5000;
 const sitemapDetailBudgetMs = 30000;
-const stateNames = new Map(Object.entries({
-  Alabama:'AL', Alaska:'AK', Arizona:'AZ', Arkansas:'AR', California:'CA', Colorado:'CO',
-  Connecticut:'CT', Delaware:'DE', 'District of Columbia':'DC', Florida:'FL', Georgia:'GA',
-  Hawaii:'HI', Idaho:'ID', Illinois:'IL', Indiana:'IN', Iowa:'IA', Kansas:'KS', Kentucky:'KY',
-  Louisiana:'LA', Maine:'ME', Maryland:'MD', Massachusetts:'MA', Michigan:'MI', Minnesota:'MN',
-  Mississippi:'MS', Missouri:'MO', Montana:'MT', Nebraska:'NE', Nevada:'NV', 'New Hampshire':'NH',
-  'New Jersey':'NJ', 'New Mexico':'NM', 'New York':'NY', 'North Carolina':'NC',
-  'North Dakota':'ND', Ohio:'OH', Oklahoma:'OK', Oregon:'OR', Pennsylvania:'PA', 'Rhode Island':'RI',
-  'South Carolina':'SC', 'South Dakota':'SD', Tennessee:'TN', Texas:'TX', Utah:'UT', Vermont:'VT',
-  Virginia:'VA', Washington:'WA', 'West Virginia':'WV', Wisconsin:'WI', Wyoming:'WY',
-}));
 const monthNames = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 const isoDate = z.iso.date();
 const eventDetail = z.object({
@@ -40,10 +29,6 @@ const sitemapEventDetail = z.object({
   venueAddress: z.object({ country: z.string(), state: z.string().nullable().optional() }).nullable(),
   websiteUrl: z.string().nullable().optional(),
 });
-
-function stateCode(value) {
-  return states.includes(value) ? value : stateNames.get(value) ?? null;
-}
 
 function calendarDate(year, month, day) {
   const monthNumber = monthNames.indexOf(month) + 1;
@@ -107,8 +92,8 @@ function sectionRows(lines, section, { required = false, skipInvalid = false, ye
       const locationParts = location.split(',').map(part => part.trim());
       const countryIsUS = /^(?:US|USA|United States(?: of America)?)$/i.test(locationParts.at(-1));
       const region = locationParts.length > (countryIsUS ? 2 : 1) ? locationParts.at(countryIsUS ? -2 : -1) : null;
-      const state = stateCode(region);
-      const needsCountry = region === 'Georgia' && !countryIsUS;
+      const state = mlhStateCode(region);
+      const needsCountry = state === 'GA' && !/^[A-Z]{2}$/.test(region ?? '') && !countryIsUS;
       rows.push({ title, slug, url, state, location, format, dates, needsCountry, section, year });
     } catch (error) {
       if (!skipInvalid) throw error;
@@ -125,11 +110,16 @@ function scheduleRows(markdown, { requireUpcoming = true, year = 2027 } = {}) {
   ];
 }
 
-async function loadDetails(url, fetchSource) {
+async function loadDetails(url, fetchSource, organizerResolver) {
   try {
     const markup = await fetchSource(url);
     const payload = /<script data-page="app" type="application\/json">([\s\S]*?)<\/script>/.exec(markup);
-    return payload ? eventDetail.parse(JSON.parse(payload[1]).props.event) : null;
+    if (!payload) return null;
+    const detail = eventDetail.parse(JSON.parse(payload[1]).props.event);
+    return {
+      ...detail,
+      organizerCandidate: await organizerResolver.resolve({ markup, eventUrl: url, publishedUrl: detail.websiteUrl }),
+    };
   } catch {
     return null;
   }
@@ -230,11 +220,16 @@ export function selectMlhSitemapPages(markup, { from, through, now = new Date(),
     .slice(0, limit);
 }
 
-async function loadSitemapDetails(url, fetchSource, timeoutMs) {
+async function loadSitemapDetails(url, fetchSource, timeoutMs, organizerResolver, deadline) {
   try {
     const markup = await fetchSource(url, { timeoutMs });
     const payload = /<script data-page="app" type="application\/json">([\s\S]*?)<\/script>/.exec(markup);
-    return payload ? sitemapEventDetail.parse(JSON.parse(payload[1]).props.event) : null;
+    if (!payload) return null;
+    const detail = sitemapEventDetail.parse(JSON.parse(payload[1]).props.event);
+    return {
+      ...detail,
+      organizerCandidate: await organizerResolver.resolve({ markup, eventUrl: url, publishedUrl: detail.websiteUrl, deadline }),
+    };
   } catch { return null; }
 }
 
@@ -244,7 +239,8 @@ function sitemapLeadId(slug) {
   return `${mlhScheduleSourceId}-sitemap-${normalized}-${suffix}`;
 }
 
-export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetchText, now = new Date() } = {}) {
+export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetchText, probeOrganizer, now = new Date() } = {}) {
+  const organizerResolver = createMlhOrganizerResolver({ probeOrganizer });
   const currentRows = scheduleRows(await fetchSource(mlhScheduleUrl));
   let previousRows = [];
   try {
@@ -269,7 +265,7 @@ export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetch
   const detailCandidates = [...new Map([...futureDetails, ...pastDetails].map(row => [row.url, row])).values()];
   for (let start = 0; start < detailCandidates.length; start += detailConcurrency) {
     const batch = detailCandidates.slice(start, start + detailConcurrency);
-    const loaded = await Promise.all(batch.map(async row => [row.url, await loadDetails(row.url, fetchSource)]));
+    const loaded = await Promise.all(batch.map(async row => [row.url, await loadDetails(row.url, fetchSource, organizerResolver)]));
     for (const [url, detail] of loaded) details.set(url, detail);
   }
 
@@ -282,7 +278,7 @@ export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetch
       return [];
     }
     if (row.needsCountry && address?.country !== 'US') return [];
-    const state = stateCode(address?.state) ?? row.state;
+    const state = mlhStateCode(address?.state) ?? row.state;
     return [{
       id,
       title: row.title,
@@ -293,7 +289,7 @@ export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetch
         ...row.dates,
         location: row.location,
         format: row.format,
-        ...(detail ? { organizerCandidate: publicUrl.safeParse(detail.websiteUrl).data ?? null } : {}),
+        ...(detail ? { organizerCandidate: detail.organizerCandidate } : {}),
       },
     }];
   });
@@ -312,13 +308,13 @@ export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetch
     if (remainingMs <= 0) break;
     const timeoutMs = Math.min(sitemapDetailTimeoutMs, remainingMs);
     const batch = sitemapPages.slice(start, start + sitemapDetailConcurrency);
-    const loaded = await Promise.all(batch.map(async page => [page.url, await loadSitemapDetails(page.url, fetchSource, timeoutMs)]));
+    const loaded = await Promise.all(batch.map(async page => [page.url, await loadSitemapDetails(page.url, fetchSource, timeoutMs, organizerResolver, sitemapDeadline)]));
     for (const [url, detail] of loaded) sitemapDetails.set(url, detail);
   }
   const sitemapLeads = sitemapPages.flatMap(page => {
     const detail = sitemapDetails.get(page.url);
     if (!detail || detail.venueAddress?.country !== 'US') return [];
-    const state = stateCode(detail.venueAddress.state);
+    const state = mlhStateCode(detail.venueAddress.state);
     if (!state) return [];
     const startsOn = new Date(detail.startsAt).toISOString().slice(0, 10);
     if (startsOn < from || startsOn > through) return [];
@@ -330,7 +326,7 @@ export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetch
       notes: 'MLH sitemap event-page lead. Confirm eligibility and application details with the organizer.',
       details: {
         startsOn,
-        organizerCandidate: publicUrl.safeParse(detail.websiteUrl).data ?? null,
+        organizerCandidate: detail.organizerCandidate,
         eventIdentity: true,
       },
     }];
