@@ -11,6 +11,8 @@ const schedule = (...rows) => [
 ].join('\n');
 const row = (title, slug, dates, location) =>
   `| [${title}](${origin}/events/${slug}.md) | ${dates} | ${location} | In Person |`;
+const hostedRow = (title, slug, dates, location) =>
+  `| [${title}](https://events.mlh.io/events/${slug}) | ${dates} | ${location} | In Person |`;
 const season = (year, upcoming = [], past = []) => [
   `# ${year} Season Schedule`, '', '## Upcoming Events', '',
   '| Event | Dates | Location | Format |', '| --- | --- | --- | --- |', ...upcoming,
@@ -92,9 +94,27 @@ test('MLH schedule rejects broken rosters and untrusted detail URLs', async () =
   await assert.rejects(fetchMlhSchedule({ fetchSource: async () => '<html>Error</html>' }), /Unexpected MLH Markdown schedule/);
   const external = row('Untrusted Link', 'campus', 'Mar 6, 2027', 'Albany, NY').replace(origin, 'https://malicious.example.edu');
   await assert.rejects(fetchMlhSchedule({ fetchSource: async () => schedule(external) }), /Invalid MLH event link/);
+  const untrustedMlhSubdomain = row('Untrusted Subdomain', 'campus', 'Mar 6, 2027', 'Albany, NY')
+    .replace(origin, 'https://malicious.events.mlh.io');
+  await assert.rejects(fetchMlhSchedule({ fetchSource: async () => schedule(untrustedMlhSubdomain) }), /Invalid MLH event link/);
+  const missingMarkdownSuffix = row('Missing Markdown Suffix', 'campus', 'Mar 6, 2027', 'Albany, NY')
+    .replace('.md)', ')');
+  await assert.rejects(fetchMlhSchedule({ fetchSource: async () => schedule(missingMarkdownSuffix) }), /Invalid MLH event link/);
   assert.deepEqual(await fetchMlhSchedule({
     fetchSource: async () => schedule(row('No U.S. event', 'outside', 'Apr 9, 2027', 'Ottawa, Ontario')),
   }), { leads: [], withdrawnIds: [] });
+});
+
+test('MLH schedule accepts the documented events.mlh.io detail URL form', async () => {
+  const current = season(2027, [hostedRow('Hosted Build', 'hosted-build', 'Feb 6, 2027', 'Phoenix, AZ')]);
+  const { leads } = await fetchMlhSchedule({ now: new Date('2027-01-15T12:00:00Z'), fetchSource: async url => {
+    if (url === mlhScheduleUrl) return current;
+    if (url === mlhPreviousScheduleUrl) throw new Error('No previous schedule fixture');
+    throw new Error('No detail fixture');
+  } });
+  assert.deepEqual(leads.map(({ id, sourceUrl }) => [id, sourceUrl]), [[
+    `${mlhScheduleSourceId}-hosted-build`, 'https://events.mlh.io/events/hosted-build',
+  ]]);
 });
 
 test('MLH keeps explicit past editions from both schedules inside the rolling window', async () => {
