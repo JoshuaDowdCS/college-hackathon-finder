@@ -150,8 +150,11 @@ export function makeLiveWhaleSource(campus, {
     setProgress(value) { currentProgress = value; },
     async fetchLeads(now = new Date(), { paceRequest: requestPacer = paceRequest } = {}) {
       let today;
-      try { today = new Intl.DateTimeFormat('en-CA', { timeZone: campus.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now); }
-      catch { throw new Error('Invalid LiveWhale campus time zone'); }
+      try {
+        const instant = now instanceof Date ? new Date(now.getTime()) : new Date(now);
+        if (!Number.isFinite(instant.valueOf())) throw new Error('Invalid date');
+        today = instant.toISOString().slice(0, 10);
+      } catch { throw new Error('Invalid LiveWhale current date'); }
       const expectedVersion = Number.isSafeInteger(currentProgress?.version) ? currentProgress.version : 0;
       const prior = currentProgress?.progress?.complete ? null : currentProgress?.progress;
       const stateProgress = prior ?? initialLiveWhaleProgress(today);
@@ -192,7 +195,7 @@ export function makeLiveWhaleSource(campus, {
         const event = parsed.data;
         const startsOn = validStart(event, campus.timeZone);
         const sourceUrl = checkedEventUrl(event.url, host);
-        if (!startsOn || !sourceUrl || startsOn < range.start || startsOn >= range.end) continue;
+        if (!startsOn || !sourceUrl || startsOn < range.start || startsOn > range.end) continue;
         const id = `livewhale-${campusId}-${String(event.id)}`;
         rowLeads.push({ id, title: event.title, state, sourceUrl, notes: sourceNote,
           details: { startsOn, organizerCandidate: sourceUrl, eventIdentity: true } });
