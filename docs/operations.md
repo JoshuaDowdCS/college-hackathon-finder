@@ -7,11 +7,18 @@ the Free plan and the Worker on Cloudflare Workers Free. Do not upgrade a plan,
 enable a paid add-on, use metered credits, permit overages, or set up automatic
 top-ups. Recheck the provider's current limits before changing this deployment.
 
-Before each deployment, verify in the provider dashboards that both Neon
-projects and the Cloudflare Workers account still show Free. Keep the GitHub
-repository public and its jobs on standard GitHub-hosted runners. If a plan or
-the hard-stop behavior cannot be confirmed, do not run hosted refreshes or
-deploy; keep the service stopped until a no-cost configuration is verified.
+Before releasing, verify in the provider dashboards that both Neon projects
+and the Cloudflare Workers account still show Free, with paid add-ons, paid
+usage, overages and automatic top-ups disabled and hard-stop behavior
+confirmed. The reviewed release workflow requires the
+`free_plan_verified=true` dispatch input and fails closed otherwise. Recheck
+the plans and hard stops after staging smoke passes and immediately before
+approving the protected production environment. Do not approve production if
+any plan or hard-stop behavior is uncertain. This workflow input records an
+operator attestation; it does not query provider billing APIs. Keep the GitHub
+repository public and jobs on standard GitHub-hosted runners. If verification
+fails, do not run hosted refreshes or deploy; keep the service stopped until a
+no-cost configuration is verified.
 
 Neon's Free plan currently includes 100 CU-hours per project each month and
 1 GB of Postgres storage per project. The project must stay within those limits

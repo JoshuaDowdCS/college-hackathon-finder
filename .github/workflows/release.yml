@@ -1,14 +1,33 @@
 name: Reviewed Worker release
 on:
   workflow_dispatch:
+    inputs:
+      free_plan_verified:
+        description: Confirm both Neon projects and Cloudflare Workers are on Free with paid add-ons/overages disabled and hard-stop behavior verified. Recheck before production approval.
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: finder-release
   cancel-in-progress: false
 jobs:
+  free-plan-gate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require current no-cost verification
+        env:
+          FREE_PLAN_VERIFIED: ${{ inputs.free_plan_verified }}
+        run: |
+          if [ "$FREE_PLAN_VERIFIED" != "true" ]; then
+            echo "::error::Verify both Neon Free plans, Cloudflare Workers Free, and the no-overage hard stops before releasing."
+            exit 1
+          fi
   staging:
     if: github.ref == 'refs/heads/main'
+    needs: free-plan-gate
     runs-on: ubuntu-latest
     environment: staging
     steps:
@@ -35,7 +54,7 @@ jobs:
         env:
           SITE_ORIGIN: ${{ vars.SITE_ORIGIN }}
   production:
-    needs: staging
+    needs: [staging, free-plan-gate]
     runs-on: ubuntu-latest
     environment: production
     steps:
