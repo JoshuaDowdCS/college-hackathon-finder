@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { publicUrl, states } from '../../src/model.mjs';
 import { fetchText } from './fetch-text.mjs';
@@ -228,12 +229,18 @@ export function selectMlhSitemapPages(markup, { from, through, now = new Date(),
     .slice(0, limit);
 }
 
-async function loadSitemapDetails(url, fetchSource) {
+async function loadSitemapDetails(url, fetchSource, timeoutMs) {
   try {
-    const markup = await fetchSource(url, { timeoutMs: sitemapDetailTimeoutMs });
+    const markup = await fetchSource(url, { timeoutMs });
     const payload = /<script data-page="app" type="application\/json">([\s\S]*?)<\/script>/.exec(markup);
     return payload ? sitemapEventDetail.parse(JSON.parse(payload[1]).props.event) : null;
   } catch { return null; }
+}
+
+function sitemapLeadId(slug) {
+  const normalized = slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 61);
+  const suffix = createHash('sha256').update(slug).digest('hex').slice(0, 10);
+  return `${mlhScheduleSourceId}-sitemap-${normalized}-${suffix}`;
 }
 
 export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetchText, now = new Date() } = {}) {
@@ -299,9 +306,12 @@ export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetch
   } catch {}
   const sitemapDetails = new Map();
   const sitemapDeadline = Date.now() + sitemapDetailBudgetMs;
-  for (let start = 0; start < sitemapPages.length && Date.now() < sitemapDeadline; start += sitemapDetailConcurrency) {
+  for (let start = 0; start < sitemapPages.length; start += sitemapDetailConcurrency) {
+    const remainingMs = sitemapDeadline - Date.now();
+    if (remainingMs <= 0) break;
+    const timeoutMs = Math.min(sitemapDetailTimeoutMs, remainingMs);
     const batch = sitemapPages.slice(start, start + sitemapDetailConcurrency);
-    const loaded = await Promise.all(batch.map(async page => [page.url, await loadSitemapDetails(page.url, fetchSource)]));
+    const loaded = await Promise.all(batch.map(async page => [page.url, await loadSitemapDetails(page.url, fetchSource, timeoutMs)]));
     for (const [url, detail] of loaded) sitemapDetails.set(url, detail);
   }
   const sitemapLeads = sitemapPages.flatMap(page => {
@@ -312,7 +322,7 @@ export async function fetchMlhSchedule({ existingLeads = [], fetchSource = fetch
     const startsOn = new Date(detail.startsAt).toISOString().slice(0, 10);
     if (startsOn < from || startsOn > through) return [];
     return [{
-      id: `${mlhScheduleSourceId}-sitemap-${page.slug}`,
+      id: sitemapLeadId(page.slug),
       title: detail.name,
       state,
       sourceUrl: page.url,
