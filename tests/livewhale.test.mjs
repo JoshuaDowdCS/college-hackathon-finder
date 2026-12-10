@@ -212,6 +212,47 @@ test('missing host and non-LiveWhale responses are unsupported; transport failur
   assert.equal(calls, 1);
 });
 
+test('initial LiveWhale DNS lookup failures mark the source unsupported and complete progress', async () => {
+  for (const code of ['ENOTFOUND', 'ENODATA']) {
+    let calls = 0;
+    const source = makeLiveWhaleSource(campus, {
+      paceRequest: operation => operation(),
+      async fetchSource() {
+        calls += 1;
+        throw Object.assign(new Error(`DNS lookup failed (${code})`), { code });
+      },
+    });
+
+    const result = await source.fetchLeads(new Date('2027-01-01T12:00:00Z'));
+    assert.deepEqual(result.leads, [], code);
+    assert.equal(result.unsupported, true, code);
+    assert.equal(result.liveWhaleProgress.expectedVersion, 0, code);
+    assert.equal(result.liveWhaleProgress.progress.complete, true, code);
+    assert.equal(calls, 1, code);
+  }
+});
+
+test('transient LiveWhale DNS and timeout errors remain thrown', async () => {
+  for (const [code, message] of [
+    ['EAI_AGAIN', 'Temporary DNS lookup failure'],
+    ['ETIMEDOUT', 'Request timed out'],
+  ]) {
+    let calls = 0;
+    let failure;
+    const source = makeLiveWhaleSource(campus, {
+      paceRequest: operation => operation(),
+      async fetchSource() {
+        calls += 1;
+        failure = Object.assign(new Error(message), { code });
+        throw failure;
+      },
+    });
+
+    await assert.rejects(source.fetchLeads(new Date('2027-01-01T12:00:00Z')), error => error === failure);
+    assert.equal(calls, 1, code);
+  }
+});
+
 test('a failed page retries the same cursor on the next refresh', async () => {
   const requested = [];
   let failPageTwo = true;
