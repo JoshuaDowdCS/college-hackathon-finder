@@ -238,7 +238,7 @@ async function loadSitemapDetails(url, fetchSource, timeoutMs) {
 }
 
 function sitemapLeadId(slug) {
-  const normalized = slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 61);
+  const normalized = slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 61).replace(/-+$/g, '');
   const suffix = createHash('sha256').update(slug).digest('hex').slice(0, 10);
   return `${mlhScheduleSourceId}-sitemap-${normalized}-${suffix}`;
 }

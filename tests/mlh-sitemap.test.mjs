@@ -9,7 +9,7 @@ const through = '2027-12-09';
 const row = (loc, lastmod = null) => `<url><loc>${loc}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}</url>`;
 const sitemap = (...rows) => `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${rows.join('')}</urlset>`;
 const detail = event => `<script data-page="app" type="application/json">${JSON.stringify({ props: { event } })}</script>`;
-const leadId = slug => `mlh-schedule-2027-sitemap-${slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 61)}-${createHash('sha256').update(slug).digest('hex').slice(0, 10)}`;
+const leadId = slug => `mlh-schedule-2027-sitemap-${slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 61).replace(/-+$/g, '')}-${createHash('sha256').update(slug).digest('hex').slice(0, 10)}`;
 const schedule = year => [
   `# ${year} Season Schedule`, '## Upcoming Events', '',
   '| Event | Dates | Location | Format |', '| --- | --- | --- | --- |',
@@ -105,16 +105,18 @@ test('known season slugs are excluded before the 240 sitemap detail selection ca
 });
 
 test('sitemap lead IDs remain valid for long slugs and underscore separators', async () => {
-  const slug = `${'very_long_event-'.repeat(6)}2027`;
+  const slugs = [`${'very_long_event-'.repeat(6)}2027`, `${'a'.repeat(60)}_b2027`];
   const { leads } = await fetchMlhSchedule({ now, fetchSource: async url => {
     if (url === mlhScheduleUrl) return schedule(2027);
     if (url === mlhPreviousScheduleUrl) return schedule(2026);
-    if (url === mlhSitemapUrl) return sitemap(row(`https://www.mlh.com/events/${slug}`));
+    if (url === mlhSitemapUrl) return sitemap(...slugs.map(slug => row(`https://www.mlh.com/events/${slug}`)));
     return detail({ name: 'Long Slug Fixture', startsAt: '2027-03-01T12:00:00Z',
       venueAddress: { country: 'US', state: 'CA' }, websiteUrl: null });
   } });
-  assert.equal(leads.length, 1);
-  assert.equal(leads[0].id, leadId(slug));
-  assert.match(leads[0].id, /^[a-z0-9]+(-[a-z0-9]+)*$/);
-  assert.ok(leads[0].id.length <= 100);
+  assert.equal(leads.length, slugs.length);
+  assert.deepEqual(leads.map(lead => lead.id), slugs.map(leadId));
+  for (const lead of leads) {
+    assert.match(lead.id, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+    assert.ok(lead.id.length <= 100);
+  }
 });
