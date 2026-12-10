@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLiveWhalePacer, liveWhaleEventsHost, liveWhaleRequestIntervalMs, makeLiveWhaleSource } from '../scripts/adapters/livewhale.mjs';
+import { createLiveWhalePacer, liveWhaleEventsHost, liveWhaleRequestIntervalMs, liveWhaleUtcDate, makeLiveWhaleSource } from '../scripts/adapters/livewhale.mjs';
 import { cohortProvidersAttempted } from '../scripts/campus-discovery-state.mjs';
 import { maskIncompleteLiveWhaleHealth, selectLiveWhaleRequestBatch } from '../scripts/livewhale-state.mjs';
 
@@ -74,6 +74,32 @@ test('coverage window uses the UTC date near midnight regardless of campus timez
   });
   await source.fetchLeads(new Date('2027-01-02T00:30:00Z'));
   assert.match(request.pathname, /\/start_date\/2026-01-02\/end_date\/2028-01-02\//);
+});
+
+test('LiveWhale UTC date helper is independent of the campus timezone near midnight', () => {
+  assert.equal(liveWhaleUtcDate(new Date('2027-01-02T00:30:00Z')), '2027-01-02');
+});
+
+test('legacy progress without a date basis resets to a UTC-anchored window', async () => {
+  let request;
+  const legacyProgress = {
+    version: 4,
+    progress: {
+      termIndex: 1, phase: 'wide', page: 2, totalPages: 5, supported: true,
+      today: '2027-01-01', rangeStart: '2026-01-01', rangeEnd: '2028-01-01',
+      pendingLeads: [], complete: false,
+    },
+  };
+  const source = makeLiveWhaleSource(campus, {
+    progress: legacyProgress,
+    paceRequest: operation => operation(),
+    async fetchSource(input) { request = new URL(input); return document([]); },
+  });
+  const result = await source.fetchLeads(new Date('2027-01-02T00:30:00Z'));
+  assert.match(request.pathname, /\/search\/hackathon\/start_date\/2026-01-02\/end_date\/2028-01-02\/max\//);
+  assert.equal(request.searchParams.get('page'), '1');
+  assert.equal(result.liveWhaleProgress.progress.dateBasis, 'utc');
+  assert.equal(result.liveWhaleProgress.progress.today, '2027-01-02');
 });
 
 test('coverage window includes its through-date and excludes the following day', async () => {
