@@ -208,17 +208,21 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
       const leads = new Map();
       const withdrawnIds = new Set();
       const queries = terms.map(search => ({ search, page: 1, eventsSeen: 0, expectedItems: undefined, expectedPages: undefined }));
-      let pagesFetched = 0;
+      let requestsUsed = 0;
       let previousYearError;
       let transientRetryUsed = false;
       const fetchPage = async requestUrl => {
+        if (requestsUsed >= maxPages) throw new Error('Localist page limit exceeded');
+        requestsUsed += 1;
         try {
           return await fetchSource(requestUrl);
         } catch (error) {
           // Keep the retry off the broad speculative campus cohort to protect refresh time.
-          if (speculative || transientRetryUsed || !transientHttpFailure.test(String(error?.message ?? error))) throw error;
+          if (speculative || transientRetryUsed || requestsUsed >= maxPages ||
+              !transientHttpFailure.test(String(error?.message ?? error))) throw error;
           transientRetryUsed = true;
           await new Promise(resolve => setTimeout(resolve, localistRetryDelayMs));
+          requestsUsed += 1;
           return fetchSource(requestUrl);
         }
       };
@@ -227,7 +231,7 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
         const queryLeads = new Map();
         const queryWithdrawnIds = new Set();
         while (true) {
-          if (pagesFetched >= maxPages) {
+          if (requestsUsed >= maxPages) {
             if (queryIndex === 0) throw new Error('Localist page limit exceeded');
             break searchTermsLoop;
           }
@@ -247,7 +251,6 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
             }
             throw error;
           }
-          pagesFetched += 1;
           const response = parseLocalistPage(body, source, range);
           if (response.current !== query.page ||
               (response.nextPage !== undefined && response.nextPage !== null && response.nextPage !== query.page + 1)) {
@@ -289,13 +292,12 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
             break;
           }
         }
-        if (queryIndex === 0 && pagesFetched < maxPages) {
+        if (queryIndex === 0 && requestsUsed < maxPages) {
           const request = new URL(url);
           request.search = new URLSearchParams({
             search: query.search, start: previousRange.start, end: previousRange.end,
             distinct: 'true', all_custom_fields: 'true', pp: String(pageSize), page: '1',
           });
-          pagesFetched += 1;
           try {
             const response = parseLocalistPage(await fetchPage(request.href), source, previousRange);
             if (response.current !== 1 ||

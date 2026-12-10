@@ -278,6 +278,21 @@ test('Localist fails after one retry and does not retry other statuses or specul
   assert.equal(attempts, 1);
 });
 
+test('Localist counts a retry against the shared three-request cap', async () => {
+  let attempts = 0;
+  const adapter = makeLocalistSource(source, {
+    terms: ['hackathon'],
+    async fetchSource() {
+      attempts += 1;
+      if (attempts === 1) throw new Error('HTTP 503');
+      if (attempts === 2) return response([], 1, 2);
+      return response([], 2, 3);
+    },
+  });
+  await assert.rejects(adapter.fetchLeads(new Date('2027-01-02T12:00:00Z')), /page limit/i);
+  assert.equal(attempts, 3);
+});
+
 test('Localist clamps leap-day anniversaries for the UTC calendar-year intervals', async t => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async value => {
