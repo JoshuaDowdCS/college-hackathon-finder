@@ -22,14 +22,16 @@ test('MLH sitemap prioritizes in-window slug years over recent lastmod-only page
     row('https://www.mlh.com/events/old-lastmod-2027.md', '2025-01-01'),
     row('https://events.mlh.io/events/year-qualified-2026'),
     row('https://www.mlh.com/events/recent-year-2024', '2026-12-08'),
+    row('https://www.mlh.com/events/markdown-2027.md'),
     row('https://malicious.example/events/other-2027'),
     row('https://www.mlh.com/seasons/2027/events/'),
     row('https://www.mlh.com/events/stale-only', '2026-11-07'),
-  ), { from, through, now, limit: 3 });
+  ), { from, through, now, limit: 4 });
 
-  assert.deepEqual(pages.map(page => page.slug), ['old-lastmod-2027', 'year-qualified-2026', 'recent-only']);
+  assert.deepEqual(pages.map(page => page.slug), ['old-lastmod-2027', 'year-qualified-2026', 'markdown-2027', 'recent-only']);
+  assert.equal(pages[2].url, 'https://www.mlh.com/events/markdown-2027');
   assert.equal(pages[0].yearQualified, true);
-  assert.equal(pages[2].yearQualified, false);
+  assert.equal(pages[3].yearQualified, false);
 });
 
 test('MLH sitemap rejects unsafe declarations and malformed documents', () => {

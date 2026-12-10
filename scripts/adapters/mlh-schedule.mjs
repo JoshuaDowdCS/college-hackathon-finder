@@ -180,6 +180,7 @@ function mlhEventSitemapUrl(value) {
         !['www.mlh.com', 'events.mlh.io'].includes(url.hostname)) return null;
     const match = /^\/events\/([a-z0-9][a-z0-9_-]{0,99})(\.md)?$/.exec(url.pathname);
     if (!match) return null;
+    if (match[2]) url.pathname = url.pathname.slice(0, -3);
     return { url: url.href, slug: match[1] };
   } catch { return null; }
 }
