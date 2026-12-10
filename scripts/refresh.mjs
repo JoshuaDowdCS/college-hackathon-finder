@@ -10,7 +10,7 @@ import { fetchPublicEduText } from './adapters/fetch-text.mjs';
 import { makeInvolveSource } from './adapters/involve.mjs';
 import { makeTribeCalendarSource } from './adapters/tribe-calendar.mjs';
 import { makeCampusIcsSource } from './adapters/campus-ical.mjs';
-import { initialLiveWhaleProgress, liveWhaleRequestIntervalMs, makeLiveWhaleSource } from './adapters/livewhale.mjs';
+import { initialLiveWhaleProgress, liveWhaleRequestIntervalMs, liveWhaleUtcDate, makeLiveWhaleSource } from './adapters/livewhale.mjs';
 import { braveLiveKey, braveMonthlyQueryLimit, braveRequestPriceUsd, completeBravePilot, loadBravePilot } from './brave-search-policy.mjs';
 import { makeBraveCampusSearchSources } from './brave-refresh.mjs';
 import { braveCampusSourceId } from './adapters/brave-search.mjs';
@@ -207,11 +207,9 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       source.launchPacedRequest = (db, request) => launchPacedLiveWhaleRequest(db, request,
         { intervalMs: liveWhaleRequestIntervalMs });
       source.reserveAttempt = async (db, requestedAt) => {
-        const localToday = new Intl.DateTimeFormat('en-CA', { timeZone: campus.timeZone,
-          year: 'numeric', month: '2-digit', day: '2-digit' }).format(requestedAt);
         const lease = await reserveLiveWhaleCampus(db, {
           campusId: campus.campusId,
-          initialProgress: initialLiveWhaleProgress(localToday),
+          initialProgress: initialLiveWhaleProgress(liveWhaleUtcDate(requestedAt)),
         });
         if (!lease) return null;
         source.setProgress({ version: lease.version, progress: lease.progress });

@@ -33,10 +33,16 @@ const sourceNote = 'LiveWhale campus event lead. Confirm dates and eligibility w
 
 export function initialLiveWhaleProgress(today) {
   return {
-    termIndex: 0, phase: 'wide', page: 1, totalPages: null, supported: false,
+    termIndex: 0, phase: 'wide', page: 1, totalPages: null, supported: false, dateBasis: 'utc',
     today, rangeStart: shiftYear(today, -1), rangeEnd: shiftYear(today, 1),
     pendingLeads: [], complete: false,
   };
+}
+
+export function liveWhaleUtcDate(value) {
+  const instant = value instanceof Date ? new Date(value.getTime()) : new Date(value);
+  if (!Number.isFinite(instant.valueOf())) throw new Error('Invalid LiveWhale current date');
+  return instant.toISOString().slice(0, 10);
 }
 
 function campusDomain(hostname) {
@@ -149,15 +155,10 @@ export function makeLiveWhaleSource(campus, {
     progress,
     setProgress(value) { currentProgress = value; },
     async fetchLeads(now = new Date(), { paceRequest: requestPacer = paceRequest } = {}) {
-      let today;
-      try {
-        const instant = now instanceof Date ? new Date(now.getTime()) : new Date(now);
-        if (!Number.isFinite(instant.valueOf())) throw new Error('Invalid date');
-        today = instant.toISOString().slice(0, 10);
-      } catch { throw new Error('Invalid LiveWhale current date'); }
+      const today = liveWhaleUtcDate(now);
       const expectedVersion = Number.isSafeInteger(currentProgress?.version) ? currentProgress.version : 0;
       const prior = currentProgress?.progress?.complete ? null : currentProgress?.progress;
-      const stateProgress = prior ?? initialLiveWhaleProgress(today);
+      const stateProgress = prior?.dateBasis === 'utc' ? prior : initialLiveWhaleProgress(today);
       if (stateProgress.complete) return { leads: [], liveWhaleProgress: { expectedVersion, progress: stateProgress } };
       const term = terms[stateProgress.termIndex];
       if (!term) throw new Error('Invalid LiveWhale progress term');

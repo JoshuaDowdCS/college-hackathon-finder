@@ -37,6 +37,38 @@ test('LiveWhale migration, leases, CAS, persistence, retries, pacing, and cohort
         `);
 
         const initial = initialLiveWhaleProgress('2027-01-01');
+        const utcInitial = initialLiveWhaleProgress('2027-01-02');
+        await scoped.query(`INSERT INTO ${quotedSchema}.livewhale_progress(campus_id,version,progress) VALUES
+          ('123458',7,$1::jsonb),('123459',9,$2::jsonb)`, [JSON.stringify({
+          termIndex: 2, phase: 'fallback', page: 3, totalPages: 6, supported: true,
+          today: '2027-01-01', rangeStart: '2026-01-01', rangeEnd: '2028-01-01',
+          pendingLeads: [{ id: 'legacy-pending' }], complete: false,
+        }), JSON.stringify({
+          termIndex: 3, phase: 'wide', page: 1, totalPages: null, supported: true,
+          today: '2027-01-01', rangeStart: '2026-01-01', rangeEnd: '2028-01-01',
+          pendingLeads: [], complete: true,
+        })]);
+        const normalizedLease = await reserveLiveWhaleCampus(scoped, {
+          campusId: '123458', initialProgress: utcInitial,
+        });
+        assert.equal(normalizedLease.version, 8, 'normalizing legacy progress advances its version');
+        assert.equal(normalizedLease.progress.dateBasis, 'utc');
+        assert.equal(normalizedLease.progress.today, '2027-01-02');
+        assert.equal(normalizedLease.progress.rangeStart, '2026-01-02');
+        assert.equal(normalizedLease.progress.rangeEnd, '2028-01-02');
+        assert.equal(normalizedLease.progress.termIndex, 0, 'legacy cursor state is reset to the fresh UTC window');
+        assert.equal(normalizedLease.progress.page, 1);
+        const completedLegacyProgress = {
+          termIndex: 3, phase: 'wide', page: 1, totalPages: null, supported: true,
+          today: '2027-01-01', rangeStart: '2026-01-01', rangeEnd: '2028-01-01',
+          pendingLeads: [], complete: true,
+        };
+        const completedLease = await reserveLiveWhaleCampus(scoped, {
+          campusId: '123459', initialProgress: utcInitial,
+        });
+        assert.equal(completedLease.version, 9, 'completed progress keeps its persisted version');
+        assert.deepEqual(completedLease.progress, completedLegacyProgress, 'completed progress is preserved without UTC normalization');
+
         const leases = await Promise.all([
           database(connection, client => reserveLiveWhaleCampus({
             query(sql, values) { return client.query(sql.replaceAll('research.', `${quotedSchema}.`), values); },

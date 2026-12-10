@@ -10,6 +10,13 @@ export async function reserveLiveWhaleCampus(db, { campusId, initialProgress, le
         reserved_at > clock_timestamp() - ($2::integer * interval '1 millisecond') AS reservation_active
       FROM research.livewhale_progress WHERE campus_id=$1 FOR UPDATE`, [campusId, leaseMs]);
     if (stored.reservation_token && stored.reservation_active) return null;
+    if (stored.progress?.complete !== true && stored.progress?.dateBasis !== 'utc') {
+      const { rows: [normalized] } = await db.query(`UPDATE research.livewhale_progress
+        SET version=version+1,progress=$2::jsonb,updated_at=clock_timestamp()
+        WHERE campus_id=$1 RETURNING version,progress`, [campusId, JSON.stringify(initialProgress)]);
+      stored.version = normalized.version;
+      stored.progress = normalized.progress;
+    }
     const { rows: [clock] } = await db.query('SELECT clock_timestamp() AS reserved_at');
     await db.query(`UPDATE research.livewhale_progress SET reservation_token=$2::uuid,reserved_at=$3,updated_at=$3
       WHERE campus_id=$1`, [campusId, token, clock.reserved_at]);
