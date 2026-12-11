@@ -3,9 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { database } from '../scripts/db.mjs';
-import { initialLiveWhaleProgress } from '../scripts/adapters/livewhale.mjs';
+import { initialLiveWhaleProgress, makeLiveWhaleSource } from '../scripts/adapters/livewhale.mjs';
 import { cohortProvidersAttempted } from '../scripts/campus-discovery-state.mjs';
-import { recordSource } from '../scripts/discovery-refresh.mjs';
+import { recordSource, refreshSources } from '../scripts/discovery-refresh.mjs';
 import { maskIncompleteLiveWhaleHealth, pacedLiveWhaleRequest, reserveLiveWhaleCampus } from '../scripts/livewhale-state.mjs';
 
 const connection = process.env.FINDER_TEST_RESEARCH_URL;
@@ -33,7 +33,7 @@ test('LiveWhale migration, leases, CAS, persistence, retries, pacing, and cohort
             notes text NOT NULL, source_url text, status text NOT NULL, checked_at timestamptz NOT NULL,
             details jsonb NOT NULL, campus_id text, aliases text NOT NULL, discovery_source_id text NOT NULL
           );
-          INSERT INTO ${quotedSchema}.campuses(id) VALUES ('123456');
+          INSERT INTO ${quotedSchema}.campuses(id) VALUES ('123456'),('123460');
         `);
 
         const initial = initialLiveWhaleProgress('2027-01-01');
@@ -127,6 +127,34 @@ test('LiveWhale migration, leases, CAS, persistence, retries, pacing, and cohort
         const retryLease = await reserveLiveWhaleCampus(scoped, { campusId: '123457', initialProgress: initial });
         assert.equal(retryLease.version, failedLease.version);
         assert.deepEqual(retryLease.progress, failedLease.progress, 'failed network attempts retry the same cursor');
+
+        const unsupportedSource = makeLiveWhaleSource({
+          campusId: '123460', campusName: 'Fixture Community College', state: 'CA',
+          timeZone: 'America/Los_Angeles', homepage: 'https://fixture.com/',
+        });
+        const unsupported = await refreshSources(scoped, [unsupportedSource]);
+        assert.equal(unsupported.status, 'ok', 'unsupported sources do not make a partial refresh');
+        assert.equal(unsupported.sources[0].status, 'unsupported');
+        const unsupportedProgressRows = await scoped.query(
+          `SELECT version,progress,reservation_token FROM ${quotedSchema}.livewhale_progress WHERE campus_id='123460'`,
+        );
+        assert.equal(unsupportedProgressRows.rows[0].version, 1);
+        assert.equal(unsupportedProgressRows.rows[0].progress.supported, false);
+        assert.equal(unsupportedProgressRows.rows[0].progress.complete, true,
+          'an unsupported host commits a terminal cursor and will not be reprobed every cohort run');
+        assert.equal(unsupportedProgressRows.rows[0].reservation_token, null);
+        const unsupportedHealth = await scoped.query(
+          `SELECT last_attempt,last_success,consecutive_failures,error FROM ${quotedSchema}.source_health WHERE id='livewhale-123460'`,
+        );
+        assert.ok(unsupportedHealth.rows[0].last_attempt);
+        assert.equal(unsupportedHealth.rows[0].last_success, null,
+          'unsupported is not counted as a successful provider response');
+        assert.equal(unsupportedHealth.rows[0].consecutive_failures, 0,
+          'unsupported is not counted as a transient failure');
+        assert.equal(unsupportedHealth.rows[0].error, 'unsupported');
+        assert.equal((await scoped.query(
+          `SELECT count(*)::integer AS count FROM ${quotedSchema}.records WHERE discovery_source_id='livewhale-123460'`,
+        )).rows[0].count, 0, 'an unsupported response writes no event leads');
 
         const starts = [];
         const start = () => {
