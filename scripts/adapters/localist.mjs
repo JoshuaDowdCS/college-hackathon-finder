@@ -177,7 +177,7 @@ export function parseLocalistPage(markup, source, range) {
 }
 
 export function makeLocalistSource({ id, origin, state, timeZone }, {
-  fetchSource = fetchText, speculative = false, terms = searchTerms,
+  fetchSource = fetchText, speculative = false, terms = searchTerms, retryBudget = null,
 } = {}) {
   sourceId.parse(id);
   const host = new URL(publicUrl.parse(origin));
@@ -217,10 +217,12 @@ export function makeLocalistSource({ id, origin, state, timeZone }, {
         try {
           return await fetchSource(requestUrl);
         } catch (error) {
-          // Keep the retry off the broad speculative campus cohort to protect refresh time.
-          if (speculative || transientRetryUsed || requestsUsed >= maxPages ||
+          // A shared refresh budget keeps retries bounded across the speculative campus cohort.
+          const sharedRetryAvailable = retryBudget && Number.isSafeInteger(retryBudget.remaining) && retryBudget.remaining > 0;
+          if ((speculative && !sharedRetryAvailable) || transientRetryUsed || requestsUsed >= maxPages ||
               !transientHttpFailure.test(String(error?.message ?? error))) throw error;
           transientRetryUsed = true;
+          if (speculative) retryBudget.remaining -= 1;
           await new Promise(resolve => setTimeout(resolve, localistRetryDelayMs));
           requestsUsed += 1;
           return fetchSource(requestUrl);

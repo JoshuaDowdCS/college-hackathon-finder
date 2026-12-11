@@ -169,6 +169,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   const localistCandidates = [...batchCandidates].flatMap(campus =>
     localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId));
   const localistPoll = new Map([...confirmedLocalist, ...localistCandidates].map(candidate => [candidate.sourceId, candidate]));
+  const localistAutoRetryBudget = { remaining: 2 };
   const localistAutoSources = [...localistPoll.values()].filter(candidate => !coolingDownSourceIds.has(candidate.sourceId)).flatMap(candidate => {
     try {
       return [{
@@ -177,7 +178,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
           origin: candidate.origin,
           state: candidate.state,
           timeZone: candidate.timeZone,
-        }, { fetchSource: fetchPublicEduText, speculative: true }),
+        }, { fetchSource: fetchPublicEduText, speculative: true, retryBudget: localistAutoRetryBudget }),
         campusId: candidate.campusId,
         campusName: candidate.campusName,
       }];
