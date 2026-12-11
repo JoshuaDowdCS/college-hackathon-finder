@@ -1134,6 +1134,30 @@ END:VEVENT`);
   assert.equal(result.leads[0].state, 'CA');
 });
 
+test('non-.edu campus iCalendar adapter discovers and parses a same-host feed end to end', async () => {
+  const nonEduHomepage = 'https://www.fixture.ac.uk/';
+  const nonEduFeed = 'https://www.fixture.ac.uk/calendars/hackathon.ics';
+  const nonEduConfig = { ...config, id: 'ics-auto-100093', campusId: '100093', homepage: nonEduHomepage };
+  const ics = calendar('BEGIN:VEVENT\r\nUID:fixture-ac-uk-hackathon\r\nDTSTART;VALUE=DATE:20280103\r\nSUMMARY:Fixture Campus Hackathon\r\nEND:VEVENT');
+  const source = makeCampusIcsSource(nonEduConfig, {
+    fetchPage: async (url, options) => {
+      assert.equal(url, nonEduHomepage);
+      assert.equal(options.campusHost, 'www.fixture.ac.uk');
+      return '<a href="/calendars/hackathon.ics">iCal</a>';
+    },
+    fetchFeed: async (url, options) => {
+      assert.equal(url, nonEduFeed);
+      assert.equal(options.campusHost, 'www.fixture.ac.uk');
+      return ics;
+    },
+  });
+  const result = await source.fetchLeads(new Date('2028-01-01T12:00:00Z'));
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.leads[0].details.startsOn, '2028-01-03');
+  assert.match(result.leads[0].notes, /Confirm event details with the organizer/);
+  assert.equal(result.leads[0].sourceUrl, nonEduFeed);
+});
+
 test('campus source persists undated structured series from the already-fetched page only', async () => {
   const pageUrls = [];
   let feedRequests = 0;
