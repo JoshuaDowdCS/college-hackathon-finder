@@ -4,8 +4,8 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { braveAttemptDue, braveBudgetExhausted, braveMaxPerRefresh, braveMonthlyQueryLimit, loadBravePilot, reserveBraveAttempt, selectBravePilotIds } from '../scripts/brave-search-policy.mjs';
 import { database } from '../scripts/db.mjs';
-import { listCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
-import { cohortProvidersAttempted, planCampusDiscoveryCohort, selectNextCampusCohort } from '../scripts/campus-discovery-state.mjs';
+import { listCampusDiscoveryCandidates, listCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
+import { campusDiscoveryProviderIds, cohortProvidersAttempted, planCampusDiscoveryCohort, selectNextCampusCohort } from '../scripts/campus-discovery-state.mjs';
 import { refreshSources } from '../scripts/discovery-refresh.mjs';
 
 const connection = process.env.FINDER_TEST_RESEARCH_URL;
@@ -86,6 +86,69 @@ test('cohort completeness requires an attempt for every expected provider after 
   assert.equal(cohortProvidersAttempted(campuses, health, providers, startedAt), true);
   health.set(providers(campuses[0])[1], { last_attempt: new Date(startedAt.getTime() - 1) });
   assert.equal(cohortProvidersAttempted(campuses, health, providers, startedAt), false);
+});
+
+test('ambiguous Involve slugs do not hold an otherwise complete discovery cohort open', () => {
+  const rows = [
+    { id: '100030', name: 'North Campus', state: 'CA', institution_type: 'two-year', homepage: 'https://north.fixture.edu/' },
+    { id: '100031', name: 'South Campus', state: 'CA', institution_type: 'four-year', homepage: 'https://south.fixture.edu/' },
+    { id: '100032', name: 'Solo Campus', state: 'CA', institution_type: 'two-year', homepage: 'https://solo.edu/' },
+  ];
+  const campuses = listCampusDiscoveryCandidates(rows);
+  const involveIds = new Set(listCampusInvolveCandidates(rows).map(campus => campus.campusId));
+  const localistIds = new Map(campuses.map(campus => [campus.campusId, [
+    `localist-auto-${campus.campusId}-root`,
+    `localist-auto-${campus.campusId}-events`,
+  ]]));
+  const providers = campus => campusDiscoveryProviderIds(campus, {
+    includeInvolve: involveIds.has(campus.campusId),
+    localistSourceIds: localistIds.get(campus.campusId),
+  });
+
+  const north = campuses.find(campus => campus.campusId === '100030');
+  const solo = campuses.find(campus => campus.campusId === '100032');
+  assert.deepEqual(providers(north), [
+    'tribe-100030', 'ics-auto-100030', 'livewhale-100030',
+    'localist-auto-100030-root', 'localist-auto-100030-events',
+  ]);
+  assert.ok(providers(solo).includes('involve-100032'));
+
+  const startedAt = new Date('2026-12-01T00:00:00Z');
+  const health = new Map(providers(north).map(id => [id, { last_attempt: startedAt }]));
+  assert.equal(cohortProvidersAttempted([north], health, providers, startedAt), true);
+  health.delete('livewhale-100030');
+  assert.equal(cohortProvidersAttempted([north], health, providers, startedAt), false);
+});
+
+test('an expanded candidate set resumes the active cohort and reaches new rows before its cursor on wraparound', async () => {
+  const campuses = ['added-before', 'old-a', 'old-b', 'added-after', 'old-c']
+    .map(campusId => ({ campusId }));
+  const startedAt = new Date('2026-12-01T00:00:00Z');
+  const db = memoryCohortDb({
+    campus_ids: ['old-a', 'old-b'],
+    started_at: startedAt,
+    updated_at: startedAt,
+    ordering_version: 'ipeds-level-interleave-v1',
+  });
+  const providers = campus => [`provider-${campus.campusId}`];
+  const incomplete = new Map([['provider-old-a', { last_attempt: new Date(startedAt.getTime() + 1000) }]]);
+  const resumed = await planCampusDiscoveryCohort(db, campuses, incomplete, providers, {
+    now: new Date(startedAt.getTime() + 25 * 60 * 60 * 1000), limit: 2,
+  });
+  assert.deepEqual(resumed.map(campus => campus.campusId), ['old-a', 'old-b']);
+  assert.deepEqual(db.state.campus_ids, ['old-a', 'old-b']);
+
+  let now = new Date(startedAt.getTime() + 25 * 60 * 60 * 1000);
+  let health = new Map(resumed.map(campus => [`provider-${campus.campusId}`, { last_attempt: now }]));
+  let next = await planCampusDiscoveryCohort(db, campuses, health, providers, { now, limit: 2 });
+  assert.deepEqual(next.map(campus => campus.campusId), ['added-after', 'old-c']);
+  assert.ok(next.length <= 2);
+
+  now = new Date(now.getTime() + 25 * 60 * 60 * 1000);
+  health = new Map(next.map(campus => [`provider-${campus.campusId}`, { last_attempt: now }]));
+  next = await planCampusDiscoveryCohort(db, campuses, health, providers, { now, limit: 2 });
+  assert.deepEqual(next.map(campus => campus.campusId), ['added-before', 'old-a']);
+  assert.ok(next.length <= 2);
 });
 
 for (const downtimeDays of [2, 3]) {

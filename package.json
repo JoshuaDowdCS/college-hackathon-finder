@@ -7,7 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test --test-concurrency=1",
     "dev": "node --env-file-if-exists=.env src/dev.mjs",
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",
     "research": "node --env-file-if-exists=.env scripts/research.mjs",

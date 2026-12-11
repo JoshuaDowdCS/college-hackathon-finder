@@ -40,18 +40,28 @@ function eduSite(homepage) {
   } catch { return null; }
 }
 
-export function listCampusInvolveCandidates(campuses) {
-  const rows = campuses.flatMap(campus => {
+function campusRows(campuses) {
+  return campuses.flatMap(campus => {
     const site = eduSite(campus.homepage ?? '');
     if (!site) return [];
     return [{ campusId: campus.id, campusName: campus.name, state: campus.state, institutionType: campus.institution_type, homepage: campus.homepage, ...site, timeZone: campusTimeZone(campus) }];
   });
-  const slugCounts = new Map();
-  for (const row of rows) slugCounts.set(row.slug, (slugCounts.get(row.slug) ?? 0) + 1);
-  const eligible = rows.filter(row => slugCounts.get(row.slug) === 1 && row.timeZone &&
+}
+
+function uniqueHostRows(rows) {
+  const hostCounts = new Map();
+  for (const row of rows) hostCounts.set(row.origin, (hostCounts.get(row.origin) ?? 0) + 1);
+  return rows.filter(row => hostCounts.get(row.origin) === 1);
+}
+
+function validCampusRows(rows) {
+  return rows.filter(row => row.timeZone &&
       /^\d{4,10}$/.test(row.campusId) && row.campusName?.trim() &&
       row.campusName.length <= 160 &&
       (row.institutionType === 'two-year' || row.institutionType === 'four-year'));
+}
+
+function interleaveCampusLevels(eligible) {
   const byType = new Map(['two-year', 'four-year'].map(type => [type,
     eligible.filter(row => row.institutionType === type).sort((a, b) => a.campusId.localeCompare(b.campusId)),
   ]));
@@ -77,6 +87,18 @@ export function listCampusInvolveCandidates(campuses) {
     if (!progressed) break;
   }
   return ordered;
+}
+
+export function listCampusDiscoveryCandidates(campuses) {
+  return interleaveCampusLevels(uniqueHostRows(validCampusRows(campusRows(campuses))));
+}
+
+export function listCampusInvolveCandidates(campuses) {
+  const rows = campusRows(campuses);
+  const slugCounts = new Map();
+  for (const row of rows) slugCounts.set(row.slug, (slugCounts.get(row.slug) ?? 0) + 1);
+  const eligible = validCampusRows(rows).filter(row => slugCounts.get(row.slug) === 1);
+  return interleaveCampusLevels(eligible);
 }
 
 export function campusLocalistOrigins(homepage) {
