@@ -17,6 +17,20 @@ export function cohortProvidersAttempted(campuses, health, sourceIdsFor, started
   });
 }
 
+export function campusDiscoveryProviderIds(campus, { includeInvolve = true, localistSourceIds = [] } = {}) {
+  if (!campus || typeof campus.campusId !== 'string' || !Array.isArray(localistSourceIds) ||
+      !localistSourceIds.every(id => typeof id === 'string' && id.startsWith(`localist-auto-${campus.campusId}-`))) {
+    throw new TypeError('Invalid campus provider configuration');
+  }
+  return [
+    ...(includeInvolve ? [`involve-${campus.campusId}`] : []),
+    `tribe-${campus.campusId}`,
+    `ics-auto-${campus.campusId}`,
+    `livewhale-${campus.campusId}`,
+    ...localistSourceIds,
+  ];
+}
+
 export function selectNextCampusCohort(campuses, previousIds, limit) {
   if (!Array.isArray(campuses) || !Array.isArray(previousIds) ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {

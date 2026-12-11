@@ -18,8 +18,8 @@ import { tavilyLiveKey, tavilyMonthlyQueryLimit } from './tavily-search-policy.m
 import { loadTavilyPilot, completeTavilyPilot } from './tavily-search-policy.mjs';
 import { makeTavilyCampusSearchSources } from './tavily-search-refresh.mjs';
 import { tavilyCampusSourceId } from './adapters/tavily-search.mjs';
-import { listCampusInvolveCandidates, campusLocalistOrigins, campusCalendarAttemptIsCoolingDown, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
-import { planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
+import { listCampusDiscoveryCandidates, listCampusInvolveCandidates, campusLocalistOrigins, campusCalendarAttemptIsCoolingDown, selectCampusCalendarRetries, campusInvolveBatchSize, campusInvolveConfirmedLimit } from './campus-involve-candidates.mjs';
+import { campusDiscoveryProviderIds, planCampusDiscoveryCohort } from './campus-discovery-state.mjs';
 import { launchPacedLiveWhaleRequest, maskIncompleteLiveWhaleHealth, reserveLiveWhaleCampus, selectLiveWhaleRequestBatch } from './livewhale-state.mjs';
 import { interleaveSourceFamilies, refreshSources } from './discovery-refresh.mjs';
 
@@ -87,7 +87,9 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     reservedAt: row.reserved_at, updatedAt: row.updated_at,
   }]));
   const coolingDownSourceIds = new Set(healthRows.filter(row => campusCalendarAttemptIsCoolingDown(row, now)).map(row => row.id));
-  const candidates = listCampusInvolveCandidates(rows);
+  const candidates = listCampusDiscoveryCandidates(rows);
+  const involveCandidates = listCampusInvolveCandidates(rows);
+  const involveCandidateIds = new Set(involveCandidates.map(campus => campus.campusId));
   const cohortHealth = maskIncompleteLiveWhaleHealth(health, candidates, liveWhaleProgressByCampus);
   const pilot = await loadBravePilot(db, candidates, now);
   const tavilyPilot = tavilyEnabled ? await loadTavilyPilot(db, candidates, now) : { campusIds: [], startedAt: null, completedAt: null };
@@ -108,13 +110,10 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       return { ...campus, origin, variant, sourceId: `localist-auto-${campus.campusId}-${variant}` };
     });
   });
-  const sourceIdsForCampus = campus => [
-      `involve-${campus.campusId}`,
-      `tribe-${campus.campusId}`,
-      `ics-auto-${campus.campusId}`,
-      `livewhale-${campus.campusId}`,
-      ...localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId).map(candidate => candidate.sourceId),
-  ];
+  const sourceIdsForCampus = campus => campusDiscoveryProviderIds(campus, {
+    includeInvolve: involveCandidateIds.has(campus.campusId),
+    localistSourceIds: localistAutoCandidates.filter(candidate => candidate.campusId === campus.campusId).map(candidate => candidate.sourceId),
+  });
   const batchCandidates = await planCampusDiscoveryCohort(db, candidates, cohortHealth, sourceIdsForCampus, {
     now,
     limit: campusInvolveBatchSize,
@@ -132,14 +131,15 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
     candidates: tavilyPilotCampuses, pilot: tavilyPilot, health, enabled: tavilyEnabled,
     monthlyLimit: tavilyMonthlyLimit, metrics: tavilyMetrics, now,
   });
-  const confirmed = selectCampusCalendarRetries(candidates, health, 'involve', { now, limit: campusInvolveConfirmedLimit });
+  const confirmedInvolve = selectCampusCalendarRetries(involveCandidates, health, 'involve', { now, limit: campusInvolveConfirmedLimit });
   const confirmedTribe = selectCampusCalendarRetries(candidates, health, 'tribe', { now, limit: 4 });
   const confirmedLocalist = selectCampusCalendarRetries(localistAutoCandidates, health, 'localist-auto', {
     now, limit: campusInvolveConfirmedLimit, sourceIdFor: candidate => candidate.sourceId,
   });
   const confirmedIcs = selectCampusCalendarRetries(candidates, health, 'ics-auto', { now, limit: campusInvolveConfirmedLimit });
   const confirmedLiveWhale = selectCampusCalendarRetries(candidates, health, 'livewhale', { now, limit: campusInvolveConfirmedLimit });
-  const poll = new Map([...confirmed, ...batchCandidates].map(campus => [campus.campusId, campus]));
+  const poll = new Map([...confirmedInvolve, ...batchCandidates.filter(campus => involveCandidateIds.has(campus.campusId))]
+    .map(campus => [campus.campusId, campus]));
   const involveSources = [...poll.values()].filter(campus => !coolingDownSourceIds.has(`involve-${campus.campusId}`)).flatMap(campus => {
     try {
       return [makeInvolveSource({

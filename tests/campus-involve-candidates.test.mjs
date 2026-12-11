@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { campusCalendarAttemptIsCoolingDown, campusCalendarRetryDelayMs, campusInvolveBatchSize, campusLocalistOrigins, countCampusInvolveCandidates, listCampusInvolveCandidates, selectCampusCalendarRetries, selectCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
+import { campusCalendarAttemptIsCoolingDown, campusCalendarRetryDelayMs, campusInvolveBatchSize, campusLocalistOrigins, countCampusInvolveCandidates, listCampusDiscoveryCandidates, listCampusInvolveCandidates, selectCampusCalendarRetries, selectCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
 
 function campus(id, overrides = {}) {
   return { id, name: `College ${id}`, state: 'CA', institution_type: 'two-year', homepage: `https://college${id}.edu/`, ...overrides };
@@ -22,6 +22,26 @@ test('Involve candidates use unique .edu hosts and interleave IPEDS levels stabl
   assert.equal(countCampusInvolveCandidates(rows), 2);
   assert.deepEqual(selectCampusInvolveCandidates(rows, { limit: 2 }).map(row => row.campusId), ['100001', '100002']);
   assert.deepEqual(selectCampusInvolveCandidates(rows, { offset: 1, limit: 1 }).map(row => row.campusId), ['100002']);
+});
+
+test('distinct campus hosts with a shared provider slug remain in general discovery only', () => {
+  const rows = [
+    campus('100010', { homepage: 'https://north.fixture.edu/' }),
+    campus('100011', { homepage: 'https://south.fixture.edu/' }),
+  ];
+  const general = listCampusDiscoveryCandidates(rows);
+  assert.deepEqual(general.map(row => row.campusId), ['100010', '100011']);
+  assert.deepEqual(general.map(row => row.slug), ['fixture', 'fixture']);
+  assert.deepEqual(listCampusInvolveCandidates(rows), []);
+});
+
+test('duplicate records on the exact same campus host remain excluded from general discovery', () => {
+  const rows = [
+    campus('100020', { homepage: 'https://shared.fixture.edu/north' }),
+    campus('100021', { homepage: 'https://shared.fixture.edu/south' }),
+  ];
+  assert.deepEqual(listCampusDiscoveryCandidates(rows), []);
+  assert.deepEqual(listCampusInvolveCandidates(rows), []);
 });
 
 test('a 100-campus cohort samples both IPEDS levels without exhausting either level first', () => {
