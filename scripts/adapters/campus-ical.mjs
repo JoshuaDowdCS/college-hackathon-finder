@@ -658,7 +658,7 @@ function eventUrlEvidence(value, sourceUrl) {
     ? declaredEventUrl(id, sourceUrl) : null;
 }
 
-export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { today, through, scripts = readEventPageMarkup(markup).scripts }) {
+export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { today, through, includeCampusSeries = false, scripts = readEventPageMarkup(markup).scripts }) {
   if (typeof markup !== 'string' || markup.length > 2_000_000) throw new Error('Invalid campus event page');
   const leads = new Map();
   const withdrawnIds = new Set();
@@ -715,12 +715,14 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       const eventIdentityValue = typeof value.url === 'string' ? value.url :
         typeof value['@id'] === 'string' && /^(?:https?:|\/{1,2}|\.\.?\/|[#?])|^[^:\s]+\//i.test(value['@id'].trim())
           ? value['@id'] : null;
-      const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(eventIdentityValue, sourceUrl) ?? sourceUrl, title);
+      const seriesKey = includeCampusSeries
+        ? campusSeriesKey(id, campusEventIdentityUrl(eventIdentityValue, sourceUrl) ?? sourceUrl, title)
+        : null;
       const locationVocabulary = eventVocabulary(value.location?.['@context'], vocabulary);
       const locationValue = typeof value.location === 'string' ? value.location :
         usesSchemaField('name', locationVocabulary) ? value.location?.name : null;
       const location = typeof locationValue === 'string' ? locationValue.trim().slice(0, 240) || null : null;
-      if (!startIsPublished) {
+      if (includeCampusSeries && !startIsPublished) {
         markLegacy();
         const series = undatedCampusSeries(id, {
           state, sourceUrl, title, seriesKey, organizerCandidate: eventUrl, location,
@@ -739,7 +741,7 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         declaredUrl: eventUrlEvidence(value, sourceUrl),
         affiliation: eventAffiliation(value, vocabulary),
         details: {
-          seriesKey,
+          ...(seriesKey ? { seriesKey } : {}),
           startsOn,
           endsOn,
           location,
@@ -754,7 +756,7 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
 // Microformats2 h-event property parsing follows https://microformats.org/wiki/h-event
 // and https://microformats.org/wiki/microformats2-parsing. This deliberately
 // supports a small property subset and rejects ambiguous/malformed nesting.
-export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, { today, through }) {
+export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, { today, through, includeCampusSeries = false }) {
   if (typeof markup !== 'string' || markup.length > 2_000_000) throw new Error('Invalid campus event page');
   const leads = new Map();
   const nodes = [];
@@ -820,11 +822,11 @@ export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, {
           !(identity.hostname === campus || identity.hostname.toLowerCase().endsWith(`.${campus}`))) continue;
     } catch { continue; }
     const leadId = stableId(id, identity.href);
-    const seriesKey = campusSeriesKey(id, identity.href, title);
+    const seriesKey = includeCampusSeries ? campusSeriesKey(id, identity.href, title) : null;
     const endValue = prop('dt-end');
     const endsOn = endValue ? schemaDate(endValue, timeZone) : null;
     const location = prop('p-location').trim().slice(0, 240) || null;
-    if (!startValue) {
+    if (includeCampusSeries && !startValue) {
       if (movedTitle.test(title)) continue;
       const series = undatedCampusSeries(id, {
         state, sourceUrl, title, seriesKey, organizerCandidate: identity.href, location,
@@ -836,7 +838,7 @@ export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, {
     leads.set(leadId, {
       id: leadId, title, state, sourceUrl,
       notes: 'Campus event page lead. Confirm event details with the organizer.',
-      details: { startsOn, endsOn, location, organizerCandidate: identity.href, seriesKey },
+      details: { startsOn, endsOn, location, organizerCandidate: identity.href, ...(seriesKey ? { seriesKey } : {}) },
     });
   }
   return { leads: [...leads.values()], withdrawnIds: [] };
@@ -846,7 +848,7 @@ export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, {
 // https://html.spec.whatwg.org/multipage/microdata.html
 // https://schema.org/Event
 // It intentionally ignores itemref and nested itemscopes to avoid ambiguous ownership.
-export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl }, { today, through }) {
+export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl }, { today, through, includeCampusSeries = false }) {
   if (typeof markup !== 'string' || markup.length > 2_000_000) throw new Error('Invalid campus event page');
   const stack = [];
   const scopes = [];
@@ -936,8 +938,10 @@ export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl },
     const endsOn = schemaDate(first('endDate')?.value || first('endDate')?.text, timeZone);
     const place = first('location');
     const location = (place?.childScope?.props.find(item => item.property === 'name')?.value || place?.childScope?.props.find(item => item.property === 'name')?.text || place?.value || place?.text || '').trim().slice(0, 240) || null;
-    const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(candidate, sourceUrl) ?? sourceUrl, title);
-    if (!startValue) {
+    const seriesKey = includeCampusSeries
+      ? campusSeriesKey(id, campusEventIdentityUrl(candidate, sourceUrl) ?? sourceUrl, title)
+      : null;
+    if (includeCampusSeries && !startValue) {
       const series = undatedCampusSeries(id, {
         state, sourceUrl, title, seriesKey, organizerCandidate: eventUrl, location,
       });
@@ -945,7 +949,7 @@ export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl },
       continue;
     }
     if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
-    leads.set(leadId, { id: leadId, title, state, sourceUrl, notes: 'Campus event page lead. Confirm event details with the organizer.', details: { startsOn, endsOn, location, organizerCandidate: eventUrl, seriesKey } });
+    leads.set(leadId, { id: leadId, title, state, sourceUrl, notes: 'Campus event page lead. Confirm event details with the organizer.', details: { startsOn, endsOn, location, organizerCandidate: eventUrl, ...(seriesKey ? { seriesKey } : {}) } });
   }
   return { leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)), withdrawnIds: [...withdrawnIds] };
 }
@@ -1288,7 +1292,7 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
       for (const [eventPage, pageMarkup] of pages) {
         for (const parser of [parseCampusJsonLd, parseCampusHEvents, parseCampusMicrodata]) {
           let result;
-          try { result = parser(pageMarkup, { id, state, timeZone, sourceUrl: eventPage }, { today, through }); }
+          try { result = parser(pageMarkup, { id, state, timeZone, sourceUrl: eventPage }, { today, through, includeCampusSeries:true }); }
           catch (error) { failures.push(error); continue; }
           for (const lead of result.leads) {
             const key = normalizedEventKey(lead);

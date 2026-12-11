@@ -13,7 +13,7 @@ const config = {
   state: 'CA',
   timeZone: 'America/Los_Angeles',
 };
-const range = { today: '2028-01-01', through: '2029-12-31' };
+const range = { today: '2028-01-01', through: '2029-12-31', includeCampusSeries:true };
 const feedUrl = 'https://events.fixture.edu/calendar/hackathon.ics';
 
 function calendar(events) {
@@ -785,6 +785,24 @@ test('Schema.org Event JSON-LD produces dated campus leads and handles cancellat
     id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: homepage,
   }, range);
   assert.deepEqual(result.withdrawnIds, [active.leads.find(lead => lead.title === 'Fixture Hackathon').id]);
+});
+
+test('JSON-LD series extraction is opt-in for official campus pages', () => {
+  const markup = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon', name:'Undated Fixture Hackathon', url:'/events/series',
+  })}</script>`;
+  const result = parseCampusJsonLd(markup, {
+    id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage,
+  }, { today:range.today, through:range.through });
+  assert.deepEqual(result.leads,[]);
+  const datedMarkup = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon', name:'Dated Fixture Hackathon', url:'/events/dated', startDate:'2028-06-01',
+  })}</script>`;
+  const dated = parseCampusJsonLd(datedMarkup, {
+    id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage,
+  }, { today:range.today, through:range.through });
+  assert.equal(dated.leads[0].details.startsOn,'2028-06-01');
+  assert.equal(Object.hasOwn(dated.leads[0].details,'seriesKey'),false);
 });
 
 test('JSON-LD stores explicitly qualified undated series and links later dated editions', () => {
