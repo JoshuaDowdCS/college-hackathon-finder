@@ -141,6 +141,17 @@ test('general cohorts balance host classes at each IPEDS level without losing ca
   assert.deepEqual(candidates, listCampusDiscoveryCandidates(rows.slice().reverse()));
 });
 
+test('general cohort ordering drains the sole host class when an IPEDS level is absent', () => {
+  const rows = [
+    campus('100090', { homepage: 'https://first.example.ac.uk/' }),
+    campus('100091', { homepage: 'https://second.example.ac.uk/' }),
+  ];
+  const candidates = listCampusDiscoveryCandidates(rows);
+
+  assert.deepEqual(candidates.map(row => row.campusId), ['100090', '100091']);
+  assert.ok(candidates.every(row => row.isNonEdu));
+});
+
 test('IPEDS coordinates resolve multi-time-zone states and invalid coordinates stay excluded', () => {
   const rows = [
     campus('100010', { state: 'TX', latitude: 31.8, longitude: -106.5 }),
