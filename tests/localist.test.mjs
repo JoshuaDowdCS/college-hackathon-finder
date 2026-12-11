@@ -548,3 +548,64 @@ test('speculative Localist probes treat unsupported tenants separately from tran
   });
   await assert.rejects(limited.fetchLeads(new Date('2027-01-02T12:00:00Z')), /HTTP 429/);
 });
+
+test('speculative Localist 5xx retries share a hard refresh-wide budget', async () => {
+  const retryBudget = { remaining: 2 };
+  const sourceConfig = { id: 'localist-auto-100001-root', origin, state: 'CA', timeZone: 'America/Los_Angeles' };
+  for (const id of ['localist-auto-100001-root', 'localist-auto-100002-root']) {
+    let attempts = 0;
+    const adapter = makeLocalistSource({ ...sourceConfig, id }, {
+      speculative: true,
+      retryBudget,
+      terms: ['hackathon'],
+      async fetchSource() {
+        attempts += 1;
+        if (attempts === 1) throw new Error('HTTP 503');
+        return response([]);
+      },
+    });
+    await adapter.fetchLeads(new Date('2027-01-02T12:00:00Z'));
+    assert.equal(attempts, 3);
+  }
+  assert.equal(retryBudget.remaining, 0);
+
+  let attempts = 0;
+  const capped = makeLocalistSource({ ...sourceConfig, id: 'localist-auto-100003-root' }, {
+    speculative: true,
+    retryBudget,
+    terms: ['hackathon'],
+    async fetchSource() { attempts += 1; throw new Error('HTTP 503'); },
+  });
+  await assert.rejects(capped.fetchLeads(new Date('2027-01-02T12:00:00Z')), /HTTP 503/);
+  assert.equal(attempts, 1);
+});
+
+test('a failed speculative retry consumes its refresh-wide budget token', async () => {
+  const retryBudget = { remaining: 2 };
+  const sourceConfig = { id: 'localist-auto-100004-root', origin, state: 'CA', timeZone: 'America/Los_Angeles' };
+  let failedAttempts = 0;
+  const failed = makeLocalistSource(sourceConfig, {
+    speculative: true,
+    retryBudget,
+    terms: ['hackathon'],
+    async fetchSource() { failedAttempts += 1; throw new Error('HTTP 503'); },
+  });
+  await assert.rejects(failed.fetchLeads(new Date('2027-01-02T12:00:00Z')), /HTTP 503/);
+  assert.equal(failedAttempts, 2);
+  assert.equal(retryBudget.remaining, 1);
+
+  let recoveredAttempts = 0;
+  const recovered = makeLocalistSource({ ...sourceConfig, id: 'localist-auto-100005-root' }, {
+    speculative: true,
+    retryBudget,
+    terms: ['hackathon'],
+    async fetchSource() {
+      recoveredAttempts += 1;
+      if (recoveredAttempts === 1) throw new Error('HTTP 503');
+      return response([]);
+    },
+  });
+  await recovered.fetchLeads(new Date('2027-01-02T12:00:00Z'));
+  assert.equal(recoveredAttempts, 3); // primary request, retry, then the bounded prior-year probe
+  assert.equal(retryBudget.remaining, 0);
+});
