@@ -29,6 +29,8 @@ function archiveCandidate(row) {
     organizerUrl,
     preserveFragment: Boolean(details.eventFragment),
     eventIdentity: details.eventIdentity === true || Boolean(details.eventFragment),
+    ...(typeof details.seriesKey === 'string' ? { seriesKey:details.seriesKey } : {}),
+    ...(details.undatedSeries === true ? { undatedSeries:true } : {}),
     note:row.notes,
   };
 }
@@ -70,10 +72,24 @@ function isDirectoryRow(candidate) {
 
 export function combineDiscovery({verified,archiveLeads,from,through}) {
   const dated = [];
+  const undatedSeriesByKey = new Map();
   let undatedArchiveLeads = 0;
-  for (const row of archiveLeads) {
-    const candidate = archiveCandidate(row);
+  const candidates = archiveLeads.map(archiveCandidate);
+  const datedSeriesKeys = new Set(candidates
+    .filter(candidate => candidate.seriesKey && candidate.startsOn &&
+      (!from || candidate.startsOn >= from) && (!through || candidate.startsOn <= through))
+    .map(candidate => candidate.seriesKey));
+  for (const candidate of candidates) {
     if (!candidate.startsOn) {
+      if (candidate.undatedSeries === true) {
+        const key = candidate.seriesKey ?? candidate.id;
+        if (datedSeriesKeys.has(key)) continue;
+        const { organizerUrl, preserveFragment, eventIdentity, ...visibleCandidate } = candidate;
+        const existing = undatedSeriesByKey.get(key);
+        if (existing) existing.alsoFrom.push({ id:candidate.id, source:candidate.source, url:candidate.url });
+        else undatedSeriesByKey.set(key, { ...visibleCandidate, alsoFrom:[] });
+        continue;
+      }
       undatedArchiveLeads++;
       continue;
     }
@@ -155,6 +171,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
       verified:verified.length,
       archiveDatedLeads,
       undatedArchiveLeads,
+      undatedSeriesCandidates:undatedSeriesByKey.size,
       deduplicatedAgainstVerified,
       deduplicatedWithinLeads:duplicates.filter(item => item.leadId).length,
       distinctLeadCandidates:leads.length,
@@ -162,6 +179,7 @@ export function combineDiscovery({verified,archiveLeads,from,through}) {
     },
     verified,
     leadCandidates:leads,
+    undatedSeries:[...undatedSeriesByKey.values()].sort((a,b) => a.title.localeCompare(b.title)),
     deduplicated:duplicates,
   };
 }

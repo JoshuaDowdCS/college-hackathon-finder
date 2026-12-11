@@ -345,7 +345,9 @@ function nextUtcDay(date) {
 }
 
 function normalizedEventKey(lead) {
-  return `${lead.title.normalize('NFKC').toLocaleLowerCase('en-US').replace(/[^\p{L}\p{N}]+/gu, '')}|${lead.details.startsOn}`;
+  const normalizedTitle = lead.title.normalize('NFKC').toLocaleLowerCase('en-US').replace(/[^\p{L}\p{N}]+/gu, '');
+  if (lead.details.undatedSeries === true) return `undated-series|${normalizedTitle}|${lead.details.seriesKey ?? lead.id}`;
+  return `${normalizedTitle}|${lead.details.startsOn}`;
 }
 
 function schemaDate(value, timeZone) {
@@ -570,6 +572,41 @@ function pageEventUrl(value, pageUrl) {
   } catch { return pageUrl; }
 }
 
+function campusEventIdentityUrl(value, sourceUrl) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value, sourceUrl);
+    const base = baseHost(new URL(sourceUrl).hostname);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+        !(url.hostname === base || url.hostname.toLowerCase().endsWith(`.${base}`))) return null;
+    return url.href;
+  } catch { return null; }
+}
+
+function campusSeriesKey(sourceId, eventIdentityUrl, title) {
+  const normalizedTitle = title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
+  const identity = eventIdentityUrl ? normalizeSource(eventIdentityUrl) : null;
+  return stableId(sourceId, JSON.stringify(['campus-series', identity, normalizedTitle]));
+}
+
+function undatedCampusSeries(sourceId, { state, sourceUrl, title, seriesKey, organizerCandidate, location }) {
+  return {
+    id: stableId(sourceId, `undated-campus-series|${seriesKey}`),
+    title,
+    state,
+    sourceUrl,
+    notes: 'Official campus page identifies a hackathon series but publishes no start date.',
+    details: {
+      startsOn: null,
+      endsOn: null,
+      location: location ?? null,
+      organizerCandidate,
+      seriesKey,
+      undatedSeries: true,
+    },
+  };
+}
+
 function declaredEventUrl(value, pageUrl) {
   if (value == null || value === '') return null;
   if (typeof value !== 'string' || !value.trim()) return false;
@@ -671,13 +708,27 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         markLegacy();
         continue;
       }
+      const startIsPublished = value.startDate !== undefined && value.startDate !== null && value.startDate !== '';
       const startsOn = schemaDate(value.startDate, timeZone);
       const endsOn = schemaDate(value.endDate, timeZone);
-      if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
       const eventUrl = pageEventUrl(typeof value.url === 'string' ? value.url : '', sourceUrl);
+      const eventIdentityValue = typeof value.url === 'string' ? value.url :
+        typeof value['@id'] === 'string' && /^(?:https?:|\/{1,2}|\.\.?\/|[#?])|^[^:\s]+\//i.test(value['@id'].trim())
+          ? value['@id'] : null;
+      const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(eventIdentityValue, sourceUrl), title);
       const locationVocabulary = eventVocabulary(value.location?.['@context'], vocabulary);
       const locationValue = typeof value.location === 'string' ? value.location :
         usesSchemaField('name', locationVocabulary) ? value.location?.name : null;
+      const location = typeof locationValue === 'string' ? locationValue.trim().slice(0, 240) || null : null;
+      if (!startIsPublished) {
+        markLegacy();
+        const series = undatedCampusSeries(id, {
+          state, sourceUrl, title, seriesKey, organizerCandidate: eventUrl, location,
+        });
+        leads.set(series.id, series);
+        continue;
+      }
+      if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
       markLegacy();
       leads.set(leadId, {
         id: leadId,
@@ -688,9 +739,10 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
         declaredUrl: eventUrlEvidence(value, sourceUrl),
         affiliation: eventAffiliation(value, vocabulary),
         details: {
+          seriesKey,
           startsOn,
           endsOn,
-          location: typeof locationValue === 'string' ? locationValue.trim().slice(0, 240) || null : null,
+          location,
           organizerCandidate: eventUrl,
         },
       });
@@ -756,9 +808,10 @@ export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, {
     if (node.props.length > 64) continue;
     const prop = name => node.props.find(item => item.property === name)?.value || node.props.find(item => item.property === name)?.text || '';
     const title = (prop('p-name') || prop('p-summary')).trim().slice(0, 161);
-    const startsOn = schemaDate(prop('dt-start'), timeZone);
+    const startValue = prop('dt-start');
+    const startsOn = schemaDate(startValue, timeZone);
     const identityValue = node.props.find(item => item.property === 'u-uid')?.value || node.props.find(item => item.property === 'u-url')?.value || '';
-    if (!title || title.length > 160 || !titleMatch.test(title) || supportTitle.test(title) || !startsOn || startsOn < today || startsOn >= through || !identityValue) continue;
+    if (!title || title.length > 160 || !titleMatch.test(title) || supportTitle.test(title) || !identityValue) continue;
     let identity;
     try {
       identity = new URL(identityValue, sourceUrl);
@@ -767,14 +820,23 @@ export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, {
           !(identity.hostname === campus || identity.hostname.toLowerCase().endsWith(`.${campus}`))) continue;
     } catch { continue; }
     const leadId = stableId(id, identity.href);
+    const seriesKey = campusSeriesKey(id, identity.href, title);
     const endValue = prop('dt-end');
     const endsOn = endValue ? schemaDate(endValue, timeZone) : null;
-    if (endsOn && endsOn < startsOn) continue;
     const location = prop('p-location').trim().slice(0, 240) || null;
+    if (!startValue) {
+      if (movedTitle.test(title)) continue;
+      const series = undatedCampusSeries(id, {
+        state, sourceUrl, title, seriesKey, organizerCandidate: identity.href, location,
+      });
+      leads.set(series.id, series);
+      continue;
+    }
+    if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
     leads.set(leadId, {
       id: leadId, title, state, sourceUrl,
       notes: 'Campus event page lead. Confirm event details with the organizer.',
-      details: { startsOn, endsOn, location, organizerCandidate: identity.href },
+      details: { startsOn, endsOn, location, organizerCandidate: identity.href, seriesKey },
     });
   }
   return { leads: [...leads.values()], withdrawnIds: [] };
@@ -859,8 +921,9 @@ export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl },
     if (scope.props.length > 64) continue;
     const first = property => scope.props.find(item => item.property === property);
     const title = (first('name')?.value || first('name')?.text || '').trim().slice(0, 161);
-    const startsOn = schemaDate(first('startDate')?.value || first('startDate')?.text, timeZone);
-    if (!title || title.length > 160 || (!scope.isHackathon && !titleMatch.test(title)) || supportTitle.test(title) || !startsOn || startsOn < today || startsOn >= through) continue;
+    const startValue = first('startDate')?.value || first('startDate')?.text || '';
+    const startsOn = schemaDate(startValue, timeZone);
+    if (!title || title.length > 160 || (!scope.isHackathon && !titleMatch.test(title)) || supportTitle.test(title)) continue;
     const status = (first('eventStatus')?.value || first('eventStatus')?.text || '').split(/[\/#]/).at(-1).toLowerCase();
     const candidate = first('url')?.value || first('url')?.text || '';
     const eventUrl = candidate ? pageEventUrl(candidate, sourceUrl) : sourceUrl;
@@ -871,10 +934,18 @@ export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl },
       continue;
     }
     const endsOn = schemaDate(first('endDate')?.value || first('endDate')?.text, timeZone);
-    if (endsOn && endsOn < startsOn) continue;
     const place = first('location');
     const location = (place?.childScope?.props.find(item => item.property === 'name')?.value || place?.childScope?.props.find(item => item.property === 'name')?.text || place?.value || place?.text || '').trim().slice(0, 240) || null;
-    leads.set(leadId, { id: leadId, title, state, sourceUrl, notes: 'Campus event page lead. Confirm event details with the organizer.', details: { startsOn, endsOn, location, organizerCandidate: eventUrl } });
+    const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(candidate, sourceUrl), title);
+    if (!startValue) {
+      const series = undatedCampusSeries(id, {
+        state, sourceUrl, title, seriesKey, organizerCandidate: eventUrl, location,
+      });
+      leads.set(series.id, series);
+      continue;
+    }
+    if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
+    leads.set(leadId, { id: leadId, title, state, sourceUrl, notes: 'Campus event page lead. Confirm event details with the organizer.', details: { startsOn, endsOn, location, organizerCandidate: eventUrl, seriesKey } });
   }
   return { leads: [...leads.values()].filter(lead => !withdrawnIds.has(lead.id)), withdrawnIds: [...withdrawnIds] };
 }
