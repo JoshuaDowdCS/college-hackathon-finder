@@ -111,11 +111,42 @@ test('discovery results scope dated leads, label undated leads and deduplicate e
     ],
     from:'2026-12-07',through:'2027-06-30',
   });
-  assert.deepEqual(result.counts,{verified:1,archiveDatedLeads:3,undatedArchiveLeads:1,deduplicatedAgainstVerified:2,deduplicatedWithinLeads:0,distinctLeadCandidates:1,uniqueInWindow:2});
+  assert.deepEqual(result.counts,{verified:1,archiveDatedLeads:3,undatedArchiveLeads:1,undatedSeriesCandidates:0,deduplicatedAgainstVerified:2,deduplicatedWithinLeads:0,distinctLeadCandidates:1,uniqueInWindow:2});
   assert.equal(result.deduplicated[0].verifiedId,'verified-example');
   assert.equal(result.leadCandidates[0].id,'dated-lead');
   assert.equal(result.leadCandidates[0].kind,'archive-lead');
   assert.equal(result.verified[0].aliases,undefined);
+});
+test('undated campus series are returned separately and excluded from dated discovery counts', () => {
+  const result = combineDiscovery({
+    verified:[{id:'verified-example',verification:'verified',name:'Example Hack',startsOn:'2027-02-01',organizer:'https://official.example.org/hack/',application:null,sources:[]}],
+    archiveLeads:[
+      {id:'series-jsonld',title:'Campus Hackathon Series',source_url:'https://fixture.edu/events',state:'CA',notes:'Official campus page identifies a hackathon series but publishes no start date.',details:{startsOn:null,organizerCandidate:'https://fixture.edu/events/series',seriesKey:'ics-auto-100001-series-abc',undatedSeries:true}},
+      {id:'series-microdata',title:'Campus Hackathon Series',source_url:'https://fixture.edu/calendar/events',state:'CA',notes:'Official campus page identifies a hackathon series but publishes no start date.',details:{startsOn:null,organizerCandidate:'https://fixture.edu/events/series',seriesKey:'ics-auto-100001-series-abc',undatedSeries:true}},
+      {id:'dated-edition',title:'Campus Hackathon Series',source_url:'https://fixture.edu/events',state:'CA',notes:'Campus event page lead.',details:{startsOn:'2027-03-01',organizerCandidate:'https://fixture.edu/events/series',seriesKey:'ics-auto-100001-different-series'}},
+      {id:'generic-undated',title:'Unknown Date',source_url:'https://directory.example.org/',notes:'',details:{}},
+    ],
+    from:'2026-12-07',through:'2027-06-30',
+  });
+  assert.deepEqual(result.counts,{verified:1,archiveDatedLeads:1,undatedArchiveLeads:1,undatedSeriesCandidates:1,deduplicatedAgainstVerified:0,deduplicatedWithinLeads:0,distinctLeadCandidates:1,uniqueInWindow:2});
+  assert.deepEqual(result.undatedSeries.map(({id,title,startsOn,url,source,seriesKey,alsoFrom})=>({id,title,startsOn,url,source,seriesKey,alsoFrom})),[
+    {id:'series-jsonld',title:'Campus Hackathon Series',startsOn:null,url:'https://fixture.edu/events/series',source:'https://fixture.edu/events',seriesKey:'ics-auto-100001-series-abc',alsoFrom:[{id:'series-microdata',source:'https://fixture.edu/calendar/events',url:'https://fixture.edu/events/series'}]},
+  ]);
+  assert.deepEqual(result.leadCandidates.map(lead=>lead.id),['dated-edition']);
+});
+test('a dated edition in the active search suppresses its still-stored undated series from that output', () => {
+  const result = combineDiscovery({
+    verified:[],
+    archiveLeads:[
+      {id:'undated-series',title:'Campus Hackathon Series',source_url:'https://fixture.edu/events',notes:'',details:{startsOn:null,organizerCandidate:'https://fixture.edu/events/series',seriesKey:'campus-series-abc',undatedSeries:true}},
+      {id:'dated-edition',title:'Campus Hackathon',source_url:'https://fixture.edu/events/series',notes:'',details:{startsOn:'2027-03-01',organizerCandidate:'https://fixture.edu/events/series',seriesKey:'campus-series-abc'}},
+    ],
+    from:'2027-01-01',through:'2027-12-31',
+  });
+  assert.equal(result.counts.undatedSeriesCandidates,0);
+  assert.deepEqual(result.undatedSeries,[]);
+  assert.equal(result.counts.distinctLeadCandidates,1);
+  assert.equal(result.counts.uniqueInWindow,1);
 });
 test('verified deduplication retains the lead URL and source evidence', () => {
   const result = combineDiscovery({

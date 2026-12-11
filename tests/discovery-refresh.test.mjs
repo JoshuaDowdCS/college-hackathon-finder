@@ -108,6 +108,41 @@ test('interleaved campus sources persist leads when a base source fails', { skip
   });
 });
 
+test('refresh persists an undated campus series as an unresolved source-attributed lead', { skip: !connection }, async () => {
+  await database(connection, async db => {
+    const suffix = randomUUID().replaceAll('-', '');
+    const sourceId = `undated-campus-fixture-${suffix}`;
+    const leadId = `${sourceId}-series-${suffix}`;
+    const seriesKey = `${sourceId}-stable-series-key`;
+    const sourceUrl = 'https://campus.fixture.edu/events/calendar';
+    const organizerCandidate = 'https://campus.fixture.edu/events/hackathon-series';
+    const source = {
+      id: sourceId,
+      url: sourceUrl,
+      fetchLeads: async () => [{
+        id: leadId,
+        title: 'Fixture Hackathon Series',
+        state: 'CA',
+        sourceUrl,
+        notes: 'Official campus page identifies a hackathon series but publishes no start date.',
+        details: { startsOn:null, endsOn:null, organizerCandidate, seriesKey, undatedSeries:true },
+      }],
+    };
+    try {
+      assert.equal((await refreshSources(db, [source])).status, 'ok');
+      const saved = await db.query(`SELECT status, source_url, discovery_source_id, details
+        FROM research.records WHERE id=$1`, [leadId]);
+      assert.deepEqual(saved.rows, [{
+        status:'unresolved', source_url:sourceUrl, discovery_source_id:sourceId,
+        details:{ startsOn:null, endsOn:null, organizerCandidate, seriesKey, undatedSeries:true },
+      }]);
+    } finally {
+      await db.query('DELETE FROM research.records WHERE id=$1', [leadId]);
+      await db.query('DELETE FROM research.source_health WHERE id=$1', [sourceId]);
+    }
+  });
+});
+
 test('discovery refresh saves successful sources, tracks failures and preserves reviewed leads', { skip: !connection }, async () => {
   await database(connection, async db => {
     const lead = {

@@ -13,7 +13,7 @@ const config = {
   state: 'CA',
   timeZone: 'America/Los_Angeles',
 };
-const range = { today: '2028-01-01', through: '2029-12-31' };
+const range = { today: '2028-01-01', through: '2029-12-31', includeCampusSeries:true };
 const feedUrl = 'https://events.fixture.edu/calendar/hackathon.ics';
 
 function calendar(events) {
@@ -787,6 +787,70 @@ test('Schema.org Event JSON-LD produces dated campus leads and handles cancellat
   assert.deepEqual(result.withdrawnIds, [active.leads.find(lead => lead.title === 'Fixture Hackathon').id]);
 });
 
+test('JSON-LD series extraction is opt-in for official campus pages', () => {
+  const markup = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon', name:'Undated Fixture Hackathon', url:'/events/series',
+  })}</script>`;
+  const result = parseCampusJsonLd(markup, {
+    id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage,
+  }, { today:range.today, through:range.through });
+  assert.deepEqual(result.leads,[]);
+  const datedMarkup = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon', name:'Dated Fixture Hackathon', url:'/events/dated', startDate:'2028-06-01',
+  })}</script>`;
+  const dated = parseCampusJsonLd(datedMarkup, {
+    id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage,
+  }, { today:range.today, through:range.through });
+  assert.equal(dated.leads[0].details.startsOn,'2028-06-01');
+  assert.equal(Object.hasOwn(dated.leads[0].details,'seriesKey'),false);
+});
+
+test('JSON-LD stores explicitly qualified undated series and links later dated editions', () => {
+  const undatedMarkup = `<script type="application/ld+json">${JSON.stringify({ '@graph': [
+    { '@type':'Hackathon', '@id':'https://www.fixture.edu/events/innovation-weekend',
+      name:'Innovation Weekend', url:'/events/innovation-weekend', location:{name:'Student Center'} },
+    { '@type':'Hackathon', name:'Innovation Weekend', url:'/events/innovation-weekend-two' },
+    { '@type':'Hackathon', name:'Invalid Start Hackathon', url:'/events/invalid', startDate:'not-a-date' },
+    { '@type':'Hackathon', name:'Past Hackathon', url:'/events/past', startDate:'2027-01-01' },
+    { '@type':'Hackathon', name:'Later Hackathon', url:'/events/later', startDate:'2030-01-01' },
+    { '@type':'Hackathon', name:'Canceled Hackathon', url:'/events/canceled', eventStatus:'https://schema.org/EventCancelled' },
+  ] })}</script>`;
+  const context = { id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage };
+  const undated = parseCampusJsonLd(undatedMarkup, context, range);
+  assert.deepEqual(undated.leads.map(lead=>[lead.title,lead.details.startsOn,lead.details.undatedSeries]),[
+    ['Innovation Weekend',null,true],
+    ['Innovation Weekend',null,true],
+  ]);
+  assert.notEqual(undated.leads[0].details.seriesKey,undated.leads[1].details.seriesKey,
+    'distinct same-title series with different organizer URLs remain separate');
+  const mainSeries = undated.leads.find(lead => lead.details.organizerCandidate === 'https://www.fixture.edu/events/innovation-weekend');
+  assert.equal(mainSeries.sourceUrl,homepage);
+  assert.equal(mainSeries.details.location,'Student Center');
+  assert.match(mainSeries.details.seriesKey,/^ics-auto-100001-/);
+
+  const datedMarkup = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon', '@id':'https://www.fixture.edu/events/innovation-weekend',
+    name:'Innovation Weekend', url:'/events/innovation-weekend', startDate:'2028-05-03',
+  })}</script>`;
+  const dated = parseCampusJsonLd(datedMarkup, context, range);
+  assert.equal(dated.leads[0].details.startsOn,'2028-05-03');
+  assert.equal(dated.leads[0].details.seriesKey,mainSeries.details.seriesKey);
+  const otherPage = parseCampusJsonLd(datedMarkup, {
+    ...context, sourceUrl:'https://www.fixture.edu/events/calendar-page',
+  }, range);
+  assert.equal(otherPage.leads[0].details.seriesKey,dated.leads[0].details.seriesKey,
+    'a stable organizer URL and normalized title link the series across fetched campus pages');
+  const pageWithoutEventUrl = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon', name:'Campus Hackathon Club',
+  })}</script>`;
+  const noOrganizerAtHomepage = parseCampusJsonLd(pageWithoutEventUrl,context,range);
+  const noOrganizerAtEventPage = parseCampusJsonLd(pageWithoutEventUrl,{
+    ...context, sourceUrl:'https://www.fixture.edu/events/calendar-page',
+  },range);
+  assert.notEqual(noOrganizerAtHomepage.leads[0].details.seriesKey,noOrganizerAtEventPage.leads[0].details.seriesKey,
+    'without a separate organizer URL, the validated fetched page keeps same-title events distinct');
+});
+
 test('Schema.org Event JSON-LD discovers nested main entities and ItemList entries', () => {
   const markup = `<script type="application/ld+json">${JSON.stringify({
     '@type': 'WebPage',
@@ -858,6 +922,19 @@ test('Microformats2 h-event parses bounded event identity, title, and explicit d
     result.leads[0].details.organizerCandidate, result.leads[0].details.location],
   ['Campus Hackathon', '2028-05-03', '2028-05-04', 'https://events.fixture.edu/hacks', 'Student Center']);
   assert.deepEqual(result.withdrawnIds, []);
+});
+
+test('Microformats2 stores an explicitly named undated series with same-campus identity', () => {
+  const markup = `<article class="h-event"><h2 class="p-name">Campus Hackathon Series</h2>
+    <a class="u-url" href="/events/series">Details</a><span class="p-location">Student Center</span></article>`;
+  const result = parseCampusHEvents(markup, {
+    id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage,
+  }, range);
+  assert.equal(result.leads.length,1);
+  assert.equal(result.leads[0].details.startsOn,null);
+  assert.equal(result.leads[0].details.undatedSeries,true);
+  assert.equal(result.leads[0].details.organizerCandidate,'https://www.fixture.edu/events/series');
+  assert.equal(result.leads[0].details.location,'Student Center');
 });
 
 test('Microformats2 property text stops at its subtree and ignores script and style content', () => {
@@ -934,10 +1011,15 @@ test('Microdata Hackathon subtype qualifies a generic dated event name but still
     <time itemprop="startDate" datetime="2028-06-05"></time>
   </div><div itemscope itemtype="https://schema.org/Hackathon">
     <meta itemprop="name" content="Undated Innovation Weekend">
+  </div><div itemscope itemtype="https://schema.org/Hackathon">
+    <meta itemprop="name" content="Invalid Date Weekend"><time itemprop="startDate" datetime="not-a-date"></time>
+  </div><div itemscope itemtype="https://schema.org/Hackathon">
+    <meta itemprop="name" content="Canceled Undated Weekend"><meta itemprop="eventStatus" content="https://schema.org/EventCancelled">
   </div>`;
   const result = parseCampusMicrodata(markup, context, range);
-  assert.deepEqual(result.leads.map(lead => [lead.title, lead.details.startsOn, lead.details.organizerCandidate]), [
-    ['Innovation Weekend', '2028-06-03', homepage],
+  assert.deepEqual(result.leads.map(lead => [lead.title, lead.details.startsOn, lead.details.organizerCandidate, lead.details.undatedSeries ?? false]), [
+    ['Innovation Weekend', '2028-06-03', homepage, false],
+    ['Undated Innovation Weekend', null, homepage, true],
   ]);
   assert.deepEqual(result.withdrawnIds, []);
 });
@@ -954,7 +1036,7 @@ test('Microdata supports time/meta/a/text property values and ignores nested own
 
 test('Microdata never combines nested Event properties with the parent Event', () => {
   const markup = `<div itemscope itemtype="https://schema.org/Event">
-    <meta itemprop="name" content="Outer Hackathon">
+    <meta itemprop="name" content="Outer Event">
     <section itemscope itemtype="https://schema.org/Event"><time itemprop="startDate" datetime="2028-06-03"></time></section>
   </div>`;
   const result = parseCampusMicrodata(markup, { id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: homepage }, range);
@@ -1018,6 +1100,35 @@ END:VEVENT`);
   assert.equal(result.leads[0].id.startsWith(`${source.id}-`), true);
   assert.equal(result.leads[0].details.startsOn, '2028-01-03');
   assert.equal(result.leads[0].state, 'CA');
+});
+
+test('campus source persists undated structured series from the already-fetched page only', async () => {
+  const pageUrls = [];
+  let feedRequests = 0;
+  const page = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon', '@id':'https://www.fixture.edu/events/jsonld-series',
+    name:'Innovation Weekend', url:'/events/jsonld-series',
+  })}</script>
+  <article class="h-event"><h2 class="p-name">Campus Hackathon Series</h2><a class="u-url" href="/events/h-event-series">Details</a></article>
+  <article itemscope itemtype="https://schema.org/Hackathon"><meta itemprop="name" content="Microdata Innovation Weekend"><a itemprop="url" href="/events/microdata-series"></a></article>`;
+  const source = makeCampusIcsSource(config, {
+    fetchPage: async url => { pageUrls.push(url); return page; },
+    fetchFeed: async () => { feedRequests += 1; throw new Error('fixture page has no feeds'); },
+  });
+  const result = await source.fetchLeads(new Date('2028-06-01T12:00:00Z'));
+  assert.ok(pageUrls.length >= 1 && pageUrls.length <= 2, 'the existing campus page cap is unchanged');
+  assert.equal(pageUrls[0],homepage);
+  assert.equal(feedRequests,0);
+  assert.deepEqual(result.leads.map(lead=>lead.title).sort(),[
+    'Campus Hackathon Series','Innovation Weekend','Microdata Innovation Weekend',
+  ]);
+  for (const lead of result.leads) {
+    assert.equal(lead.details.startsOn,null);
+    assert.equal(lead.details.undatedSeries,true);
+    assert.equal(lead.details.seriesKey.startsWith(`${source.id}-`),true);
+    assert.equal(lead.sourceUrl,homepage);
+    assert.match(lead.details.organizerCandidate,/^https:\/\/(?:www\.)?fixture\.edu\//);
+  }
 });
 
 test('campus iCalendar source fetches opaque feeds discovered from explicit labels', async () => {
