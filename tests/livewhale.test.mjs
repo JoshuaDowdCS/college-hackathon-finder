@@ -308,6 +308,44 @@ test('request batching caps at 64 and prioritizes campuses not yet attempted', (
   assert.throws(() => selectLiveWhaleRequestBatch(campuses, progress, health, checked, 65), /Invalid/);
 });
 
+test('confirmed LiveWhale retries are reached after bounded batches advance through the active cohort', () => {
+  const active = Array.from({ length: 100 }, (_, index) => ({ campusId: String(100000 + index) }));
+  const confirmedRetries = Array.from({ length: 20 }, (_, index) => ({ campusId: String(900000 + index) }));
+  const poll = [...active, ...confirmedRetries];
+  const progress = new Map();
+  const health = new Map(confirmedRetries.map(campus => [`livewhale-${campus.campusId}`, {
+    last_attempt: new Date('2027-01-01T00:00:00Z'), consecutive_failures: 1, error: 'HTTP 503',
+  }]));
+  const checkedRecently = new Set();
+  let attempt = 0;
+
+  const processBatch = () => {
+    const batch = selectLiveWhaleRequestBatch(poll, progress, health, checkedRecently, 64);
+    assert.ok(batch.length <= 64);
+    const attemptedAt = new Date(`2027-01-01T0${attempt + 1}:00:00Z`);
+    attempt += 1;
+    for (const campus of batch) {
+      const id = `livewhale-${campus.campusId}`;
+      progress.set(campus.campusId, { progress: { complete: false } });
+      health.set(id, { last_attempt: attemptedAt, consecutive_failures: 0, error: null });
+      checkedRecently.add(id);
+    }
+    return batch;
+  };
+
+  const first = processBatch();
+  assert.equal(first.length, 64);
+  assert.ok(first.every(campus => active.includes(campus)));
+  assert.equal(first.some(campus => confirmedRetries.includes(campus)), false);
+
+  const second = processBatch();
+  assert.equal(second.length, 64);
+  assert.ok(second.filter(campus => active.includes(campus)).length >= 36,
+    'the unattempted active-cohort remainder is processed first');
+  assert.deepEqual(new Set(second.filter(campus => confirmedRetries.includes(campus))),
+    new Set(confirmedRetries), 'all eligible confirmed retries are selected once the active remainder advances');
+});
+
 test('incomplete LiveWhale cursors respect active failure cooldowns', () => {
   const campus = { campusId: '123456' };
   const progress = new Map([['123456', { progress: { complete: false, termIndex: 1 } }]]);
