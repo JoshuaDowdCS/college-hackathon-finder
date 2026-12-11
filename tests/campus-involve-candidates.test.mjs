@@ -56,6 +56,27 @@ test('a 100-campus cohort samples both IPEDS levels without exhausting either le
   assert.deepEqual(first, listCampusInvolveCandidates(rows.slice().reverse()).slice(0, campusInvolveBatchSize));
 });
 
+test('general 100-campus discovery cohort interleaves levels across unique hosts with duplicate provider slugs', () => {
+  const rows = [
+    ...Array.from({ length: 150 }, (_, index) => campus(String(300000 + index), {
+      institution_type: 'two-year', homepage: `https://two${index}.fixture.edu/`,
+    })),
+    ...Array.from({ length: 150 }, (_, index) => campus(String(400000 + index), {
+      institution_type: 'four-year', homepage: `https://four${index}.fixture.edu/`,
+    })),
+  ];
+  const candidates = listCampusDiscoveryCandidates(rows);
+  const first = candidates.slice(0, campusInvolveBatchSize);
+
+  assert.equal(candidates.length, 300);
+  assert.equal(new Set(candidates.map(row => row.origin)).size, candidates.length);
+  assert.ok(candidates.every(row => row.slug === 'fixture'));
+  assert.equal(first.length, 100);
+  assert.equal(first.filter(row => row.institutionType === 'two-year').length, 50);
+  assert.equal(first.filter(row => row.institutionType === 'four-year').length, 50);
+  assert.deepEqual(first, listCampusDiscoveryCandidates(rows.slice().reverse()).slice(0, campusInvolveBatchSize));
+});
+
 test('IPEDS coordinates resolve multi-time-zone states and invalid coordinates stay excluded', () => {
   const rows = [
     campus('100010', { state: 'TX', latitude: 31.8, longitude: -106.5 }),
