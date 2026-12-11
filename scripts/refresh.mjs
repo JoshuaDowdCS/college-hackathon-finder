@@ -88,11 +88,13 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   }]));
   const coolingDownSourceIds = new Set(healthRows.filter(row => campusCalendarAttemptIsCoolingDown(row, now)).map(row => row.id));
   const candidates = listCampusDiscoveryCandidates(rows);
+  const searchCandidates = candidates.filter(campus => !campus.isNonEdu);
   const involveCandidates = listCampusInvolveCandidates(rows);
   const involveCandidateIds = new Set(involveCandidates.map(campus => campus.campusId));
-  const cohortHealth = maskIncompleteLiveWhaleHealth(health, candidates, liveWhaleProgressByCampus);
-  const pilot = await loadBravePilot(db, candidates, now);
-  const tavilyPilot = tavilyEnabled ? await loadTavilyPilot(db, candidates, now) : { campusIds: [], startedAt: null, completedAt: null };
+  const eduCandidates = candidates.filter(campus => !campus.isNonEdu);
+  const cohortHealth = maskIncompleteLiveWhaleHealth(health, eduCandidates, liveWhaleProgressByCampus);
+  const pilot = await loadBravePilot(db, searchCandidates, now);
+  const tavilyPilot = tavilyEnabled ? await loadTavilyPilot(db, searchCandidates, now) : { campusIds: [], startedAt: null, completedAt: null };
   pilotCompletedAt = pilot.completedAt ?? null;
   const searchHealth = campusId => health.get(braveCampusSourceId(campusId));
   const searchComplete = campusId => {
@@ -120,24 +122,24 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
   });
   const pilotIds = new Set(pilot.campusIds);
   pilotSize = pilotIds.size;
-  const pilotCampuses = pilotCompletedAt ? [] : candidates.filter(campus => pilotIds.has(campus.campusId));
+  const pilotCampuses = pilotCompletedAt ? [] : searchCandidates.filter(campus => pilotIds.has(campus.campusId));
   campusSearchPending = pilotCompletedAt ? 0 : pilot.campusIds.filter(id => !searchComplete(id)).length;
   const campusSearchSources = makeBraveCampusSearchSources({
     candidates: pilotCampuses, pilot, health, enabled: braveEnabled, monthlyLimit: braveMonthlyLimit,
     metrics: braveMetrics, deadline: braveDeadline, now,
   });
-  const tavilyPilotCampuses = tavilyPilot.completedAt ? [] : candidates.filter(campus => tavilyPilot.campusIds.includes(campus.campusId));
+  const tavilyPilotCampuses = tavilyPilot.completedAt ? [] : searchCandidates.filter(campus => tavilyPilot.campusIds.includes(campus.campusId));
   const tavilySearchSources = makeTavilyCampusSearchSources({
     candidates: tavilyPilotCampuses, pilot: tavilyPilot, health, enabled: tavilyEnabled,
     monthlyLimit: tavilyMonthlyLimit, metrics: tavilyMetrics, now,
   });
   const confirmedInvolve = selectCampusCalendarRetries(involveCandidates, health, 'involve', { now, limit: campusInvolveConfirmedLimit });
-  const confirmedTribe = selectCampusCalendarRetries(candidates, health, 'tribe', { now, limit: 4 });
+  const confirmedTribe = selectCampusCalendarRetries(eduCandidates, health, 'tribe', { now, limit: 4 });
   const confirmedLocalist = selectCampusCalendarRetries(localistAutoCandidates, health, 'localist-auto', {
     now, limit: campusInvolveConfirmedLimit, sourceIdFor: candidate => candidate.sourceId,
   });
   const confirmedIcs = selectCampusCalendarRetries(candidates, health, 'ics-auto', { now, limit: campusInvolveConfirmedLimit });
-  const confirmedLiveWhale = selectCampusCalendarRetries(candidates, health, 'livewhale', { now, limit: campusInvolveConfirmedLimit });
+  const confirmedLiveWhale = selectCampusCalendarRetries(eduCandidates, health, 'livewhale', { now, limit: campusInvolveConfirmedLimit });
   const poll = new Map([...confirmedInvolve, ...batchCandidates.filter(campus => involveCandidateIds.has(campus.campusId))]
     .map(campus => [campus.campusId, campus]));
   const involveSources = [...poll.values()].filter(campus => !coolingDownSourceIds.has(`involve-${campus.campusId}`)).flatMap(campus => {
@@ -153,7 +155,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       })];
     } catch { return []; }
   });
-  const tribePoll = new Map([...confirmedTribe, ...batchCandidates].map(campus => [campus.campusId, campus]));
+  const tribePoll = new Map([...confirmedTribe, ...batchCandidates.filter(campus => !campus.isNonEdu)].map(campus => [campus.campusId, campus]));
   const tribeSources = [...tribePoll.values()].filter(campus => !coolingDownSourceIds.has(`tribe-${campus.campusId}`)).flatMap(campus => {
     try {
       return [makeTribeCalendarSource({
@@ -197,7 +199,7 @@ const result = await database(process.env.RESEARCH_DATABASE_URL, async db => {
       })];
     } catch { return []; }
   });
-  const liveWhalePoll = [...new Map([...confirmedLiveWhale, ...batchCandidates].map(campus => [campus.campusId, campus])).values()];
+  const liveWhalePoll = [...new Map([...confirmedLiveWhale, ...batchCandidates.filter(campus => !campus.isNonEdu)].map(campus => [campus.campusId, campus])).values()];
   const liveWhaleChoices = selectLiveWhaleRequestBatch(liveWhalePoll, liveWhaleProgressByCampus, health,
     coolingDownSourceIds, liveWhaleRequestLimit);
   const liveWhaleSources = liveWhaleChoices.map(campus => {

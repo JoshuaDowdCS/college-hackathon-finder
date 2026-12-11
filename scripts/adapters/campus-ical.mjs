@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeSource } from '../../src/source-url.mjs';
 import { publicUrl, states } from '../../src/model.mjs';
-import { fetchPublicCalendarText, fetchPublicEduText } from './fetch-text.mjs';
+import { fetchPublicCalendarText, fetchPublicCampusPageText } from './fetch-text.mjs';
 import { readEventPageMarkup } from './event-page-markup.mjs';
 
 const sourceIdSchema = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -34,6 +34,27 @@ function baseHost(hostname) {
   if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+edu$/i.test(hostname)) return null;
   const labels = hostname.toLowerCase().replace(/^(?:www|events|calendar)\./, '').split('.');
   return labels.slice(-2).join('.');
+}
+
+function campusHostIdentity(hostname) {
+  const eduBase = baseHost(hostname);
+  if (eduBase) return eduBase;
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname) ||
+      /\.onion$/i.test(hostname)) return null;
+  const valid = publicUrl.safeParse(`https://${hostname}/`);
+  return valid.success ? hostname.toLowerCase() : null;
+}
+
+function isCampusHost(hostname, identity) {
+  if (!identity) return false;
+  return baseHost(hostname) === identity
+    ? (hostname.toLowerCase() === identity || hostname.toLowerCase().endsWith(`.${identity}`))
+    : hostname.toLowerCase() === identity;
+}
+
+function hasExplicitPort(value) {
+  const authority = String(value).replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0];
+  return authority.includes(':');
 }
 
 function decodeHtml(value) {
@@ -110,13 +131,13 @@ function ariaLabelledBy(attrs, labels) {
 }
 
 function directFeed(url, type, candidateHost, { explicitIcal = false } = {}) {
-  const base = baseHost(candidateHost);
+  const base = campusHostIdentity(candidateHost);
   const host = url.hostname.toLowerCase();
-  const isCampusHost = base && (host === base || host.endsWith(`.${base}`));
+  const sameCampus = isCampusHost(host, base);
   const isGoogleHost = host === 'calendar.google.com';
   const is25LiveHost = host === '25livepub.collegenet.com';
   if (url.protocol !== 'https:' || url.port || url.username || url.password ||
-      (!isCampusHost && !isGoogleHost && !is25LiveHost)) return null;
+      (!sameCampus && !isGoogleHost && !is25LiveHost)) return null;
 
   if (is25LiveHost) {
     const publishedCalendar = /^\/calendars\/([a-z0-9_-]{1,100})(?:\.(?:ics|rss|xml))?$/i.exec(url.pathname);
@@ -130,7 +151,7 @@ function directFeed(url, type, candidateHost, { explicitIcal = false } = {}) {
   const query = [...url.searchParams.entries()];
   const hasIcalQuery = query.length > 0 && query.every(([key, value]) =>
     ['format', 'output'].includes(key.toLowerCase()) && /^(?:ical|ics)$/i.test(value));
-  return hasIcalPath || hasIcalQuery || /text\/calendar/i.test(type) || (explicitIcal && isCampusHost)
+  return hasIcalPath || hasIcalQuery || /text\/calendar/i.test(type) || (explicitIcal && sameCampus)
     ? new URL(url.pathname, url.origin).href : null;
 }
 
@@ -152,7 +173,7 @@ export function discoverCalendarFeeds(markup, homepage, { limit = maxFeeds } = {
     throw new Error('Invalid campus calendar page');
   }
   const page = new URL(publicUrl.parse(homepage));
-  if (page.protocol !== 'https:' || !baseHost(page.hostname)) throw new Error('Invalid campus homepage');
+  if (page.protocol !== 'https:' || !campusHostIdentity(page.hostname)) throw new Error('Invalid campus homepage');
   const feeds = new Set();
   const candidates = [...markup.matchAll(/<(?:link|iframe|source)\b[^>]*>/gi)]
     .map(match => ({ tag: match[0], label: '', index: match.index }));
@@ -165,7 +186,7 @@ export function discoverCalendarFeeds(markup, homepage, { limit = maxFeeds } = {
     const explicitIcal = /\b(?:i[\s-]*cal(?:endar)?|ics)\b/i.test(label);
     for (const key of ['href', 'src']) {
       const value = attrs.get(key);
-      if (!value) continue;
+      if (!value || hasExplicitPort(value)) continue;
       let target;
       try { target = new URL(value, page); } catch { continue; }
       for (const feed of directFeeds(target, type, page.hostname, { explicitIcal })) {
@@ -182,7 +203,7 @@ export function discoverCampusSyndicationFeeds(markup, homepage, { limit = maxFe
     throw new Error('Invalid campus calendar page');
   }
   const page = new URL(publicUrl.parse(homepage));
-  const base = baseHost(page.hostname);
+  const base = campusHostIdentity(page.hostname);
   if (page.protocol !== 'https:' || !base) throw new Error('Invalid campus homepage');
   const feeds = new Set();
   const candidates = [...markup.matchAll(/<link\b[^>]*>/gi)].map(match => ({ tag: match[0], label: '' }));
@@ -193,12 +214,12 @@ export function discoverCampusSyndicationFeeds(markup, homepage, { limit = maxFe
     const type = attrs.get('type') ?? '';
     const rel = attrs.get('rel') ?? '';
     const value = attrs.get('href');
-    if (!value) continue;
+    if (!value || hasExplicitPort(value)) continue;
     let target;
     try { target = new URL(value, page); } catch { continue; }
     const host = target.hostname.toLowerCase();
     if (target.protocol !== 'https:' || target.port || target.username || target.password ||
-        !(host === base || host.endsWith(`.${base}`))) continue;
+        !isCampusHost(host, base)) continue;
     const label = `${attrs.get('aria-label') ?? ''} ${attrs.get('title') ?? ''} ${anchorLabel}`;
     const explicitFeed = /(?:rss|atom)\+xml/i.test(type) || /\b(?:rss|atom|feed)\b/i.test(rel) ||
       /\.(?:rss|atom)(?:\.xml)?$/i.test(target.pathname) ||
@@ -217,7 +238,7 @@ export function discoverCalendarPages(markup, homepage, { limit = maxCampusPages
     throw new Error('Invalid campus calendar page');
   }
   const page = new URL(publicUrl.parse(homepage));
-  const base = baseHost(page.hostname);
+  const base = campusHostIdentity(page.hostname);
   if (page.protocol !== 'https:' || !base) throw new Error('Invalid campus homepage');
   const pages = new Map();
   const anchors = [...anchorTags(markup, 512)];
@@ -231,12 +252,12 @@ export function discoverCalendarPages(markup, homepage, { limit = maxCampusPages
   for (const { tag, label: anchorLabel } of anchors) {
     const attrs = attributes(tag);
     const value = attrs.get('href');
-    if (!value) continue;
+    if (!value || hasExplicitPort(value)) continue;
     let target;
     try { target = new URL(value, page); } catch { continue; }
     const host = target.hostname.toLowerCase();
     if (target.protocol !== 'https:' || target.port || target.username || target.password ||
-        !(host === base || host.endsWith(`.${base}`))) continue;
+        !isCampusHost(host, base)) continue;
     const label = `${attrs.get('aria-label') ?? ''} ${ariaLabelledBy(attrs, accessibleLabels)} ${attrs.get('title') ?? ''} ${anchorLabel.replace(/<[^>]*>/g, ' ')}`;
     const eventPath = /(?:^|[\/_-])(?:events?|calendars?|activities|happenings|student[-_]?life|campus[-_]?life)(?:[\/_\-.]|$)/i.test(target.pathname);
     const decodedLabel = decodeHtml(label);
@@ -580,10 +601,11 @@ function schemaEventStatus(value) {
 
 function pageEventUrl(value, pageUrl) {
   try {
+    if (hasExplicitPort(value)) return pageUrl;
     const url = new URL(value, pageUrl);
-    const base = baseHost(new URL(pageUrl).hostname);
+    const base = campusHostIdentity(new URL(pageUrl).hostname);
     if (url.protocol !== 'https:' || url.port || url.username || url.password ||
-        !(url.hostname === base || url.hostname.toLowerCase().endsWith(`.${base}`))) return pageUrl;
+        !isCampusHost(url.hostname, base)) return pageUrl;
     return url.href;
   } catch { return pageUrl; }
 }
@@ -591,10 +613,11 @@ function pageEventUrl(value, pageUrl) {
 function campusEventIdentityUrl(value, sourceUrl) {
   if (typeof value !== 'string' || !value.trim()) return null;
   try {
+    if (hasExplicitPort(value)) return null;
     const url = new URL(value, sourceUrl);
-    const base = baseHost(new URL(sourceUrl).hostname);
+    const base = campusHostIdentity(new URL(sourceUrl).hostname);
     if (url.protocol !== 'https:' || url.port || url.username || url.password ||
-        !(url.hostname === base || url.hostname.toLowerCase().endsWith(`.${base}`))) return null;
+        !isCampusHost(url.hostname, base)) return null;
     return url.href;
   } catch { return null; }
 }
@@ -627,6 +650,7 @@ function declaredEventUrl(value, pageUrl) {
   if (value == null || value === '') return null;
   if (typeof value !== 'string' || !value.trim()) return false;
   try {
+    if (hasExplicitPort(value)) return false;
     const url = new URL(value, pageUrl);
     if (url.protocol !== 'https:' || url.port || url.username || url.password) return false;
     return url.href;
@@ -701,7 +725,11 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       const eventId = [value['@id'], value.url].find(item => typeof item === 'string' && item.trim());
       let identity = JSON.stringify(['jsonld', sourceUrl, title, value.startDate ?? '']);
       if (eventId) {
-        try { identity = new URL(eventId, sourceUrl).href; } catch { continue; }
+        if (baseHost(new URL(sourceUrl).hostname)) {
+          try { identity = new URL(eventId, sourceUrl).href; } catch { continue; }
+        } else {
+          identity = campusEventIdentityUrl(eventId, sourceUrl) ?? identity;
+        }
       }
       const leadId = stableId(id, identity);
       const oldIdentity = typeof value['@id'] === 'string' ? value['@id'] :
@@ -833,9 +861,9 @@ export function parseCampusHEvents(markup, { id, state, timeZone, sourceUrl }, {
     let identity;
     try {
       identity = new URL(identityValue, sourceUrl);
-      const campus = baseHost(new URL(sourceUrl).hostname);
-      if (identity.protocol !== 'https:' || identity.port || identity.username || identity.password ||
-          !(identity.hostname === campus || identity.hostname.toLowerCase().endsWith(`.${campus}`))) continue;
+      const campus = campusHostIdentity(new URL(sourceUrl).hostname);
+      if (hasExplicitPort(identityValue) || identity.protocol !== 'https:' || identity.port || identity.username || identity.password ||
+          !isCampusHost(identity.hostname, campus)) continue;
     } catch { continue; }
     const leadId = stableId(id, identity.href);
     const seriesKey = includeCampusSeries ? campusSeriesKey(id, identity.href, title) : null;
@@ -1240,14 +1268,14 @@ function unsupported(error) {
   return /^HTTP (?:3\d\d|401|403|404|405)$/.test(message) || ['ENOTFOUND', 'ENODATA'].includes(error?.code);
 }
 
-export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fetchFeed = fetchPublicCalendarText } = {}) {
+export function makeCampusIcsSource(config, { fetchPage = fetchPublicCampusPageText, fetchFeed = fetchPublicCalendarText } = {}) {
   const { id, campusId, campusName, homepage, state, timeZone } = config;
   if (!sourceIdSchema.test(id) || !campusIdSchema.test(campusId) || !campusName?.trim() ||
       campusName.length > 160 || !states.includes(state) || typeof timeZone !== 'string') {
     throw new Error('Invalid campus iCalendar configuration');
   }
   const pageUrl = new URL(publicUrl.parse(homepage));
-  if (pageUrl.protocol !== 'https:' || !baseHost(pageUrl.hostname)) throw new Error('Invalid campus homepage');
+  if (hasExplicitPort(homepage) || pageUrl.protocol !== 'https:' || !campusHostIdentity(pageUrl.hostname)) throw new Error('Invalid campus homepage');
   new Intl.DateTimeFormat('en-US', { timeZone });
   return {
     id,
@@ -1257,7 +1285,7 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
     allowEmpty: true,
     async fetchLeads(now = new Date()) {
       let page;
-      try { page = await fetchPage(pageUrl.href, { timeoutMs: 5000, accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.8' }); }
+      try { page = await fetchPage(pageUrl.href, { campusHost: pageUrl.hostname, timeoutMs: 5000, accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.8' }); }
       catch (error) { if (unsupported(error)) return { leads: [], unsupported: true }; throw error; }
       const feeds = new Set([
         ...discoverCalendarFeeds(page, pageUrl.href),
@@ -1267,7 +1295,7 @@ export function makeCampusIcsSource(config, { fetchPage = fetchPublicEduText, fe
       const failures = [];
       for (const eventPage of discoverCalendarPages(page, pageUrl.href, { limit: maxCampusPages - 1 })) {
         try {
-          const pageMarkup = await fetchPage(eventPage, { timeoutMs: 5000, accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.8' });
+          const pageMarkup = await fetchPage(eventPage, { campusHost: pageUrl.hostname, timeoutMs: 5000, accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.8' });
           pages.set(eventPage, pageMarkup);
           for (const feed of [
             ...discoverCalendarFeeds(pageMarkup, eventPage, { limit: maxFeeds }),

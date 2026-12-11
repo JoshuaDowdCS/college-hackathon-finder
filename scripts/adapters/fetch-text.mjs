@@ -60,6 +60,22 @@ function campusBaseHost(hostname) {
   return labels.slice(-2).join('.');
 }
 
+function campusExactHost(hostname) {
+  return typeof hostname === 'string' && hostname.length <= 253 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname) &&
+    /^[a-z]{2,63}$/i.test(hostname.split('.').at(-1)) && !isIP(hostname) &&
+    !/\.(?:local|localhost|internal|invalid|test|example|onion)$/i.test(hostname) ? hostname.toLowerCase() : null;
+}
+
+function campusHostIdentity(hostname) {
+  return campusBaseHost(hostname) ?? campusExactHost(hostname);
+}
+
+function hasExplicitPort(input) {
+  const authority = String(input).replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0];
+  return authority.includes(':');
+}
+
 async function fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel, resolveHost = lookup, requestHttps = httpsRequest }) {
   let dnsTimer;
   const answer = await Promise.race([
@@ -109,7 +125,8 @@ async function fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel, resol
 export function publicHttpsUrl(input) {
   const url = URL.parse(input);
   if (!url || url.protocol !== 'https:' || url.port || url.username || url.password ||
-      isIP(url.hostname) || url.hostname.length > 253 || /\.(?:local|localhost|internal|invalid|test|example|onion)$/i.test(url.hostname) ||
+      isIP(url.hostname) || url.hostname.length > 253 || !/^[a-z]{2,63}$/i.test(url.hostname.split('.').at(-1)) ||
+      /\.(?:local|localhost|internal|invalid|test|example|onion)$/i.test(url.hostname) ||
       !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(url.hostname)) return null;
   return url;
 }
@@ -161,29 +178,48 @@ export async function fetchPublicHttpsResponse(input, { timeoutMs = 3000, resolv
   });
 }
 
-export async function fetchPublicEduText(input, { timeoutMs = 5000, accept = 'application/json' } = {}) {
+export async function fetchPublicEduText(input, { timeoutMs = 5000, accept = 'application/json', resolveHost, requestHttps } = {}) {
   const url = new URL(input);
-  if (url.protocol !== 'https:' || url.port || url.username || url.password || !campusBaseHost(url.hostname) ||
+  const authority = String(input).replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0];
+  if (url.protocol !== 'https:' || hasExplicitPort(input) || authority.includes('@') || url.port || url.username || url.password || !campusBaseHost(url.hostname) ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) {
     throw new Error('Invalid campus calendar request');
   }
-  return fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel: 'Campus calendar' });
+  return fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel: 'Campus calendar', resolveHost, requestHttps });
 }
 
-export async function fetchPublicCalendarText(input, { campusHost, timeoutMs = 5000 } = {}) {
+export async function fetchPublicCampusPageText(input, { campusHost, timeoutMs = 5000, accept = 'application/json', resolveHost, requestHttps } = {}) {
   const url = new URL(input);
-  const base = campusBaseHost(campusHost ?? '');
-  const sameCampus = base && (url.hostname.toLowerCase() === base || url.hostname.toLowerCase().endsWith(`.${base}`));
+  const authority = String(input).replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0];
+  const identity = campusHostIdentity(campusHost ?? '');
+  const strictHost = !campusBaseHost(campusHost ?? '');
+  const sameCampus = strictHost ? url.hostname.toLowerCase() === identity :
+    identity && (url.hostname.toLowerCase() === identity || url.hostname.toLowerCase().endsWith(`.${identity}`));
+  if (url.protocol !== 'https:' || hasExplicitPort(input) || authority.includes('@') || url.port || url.username || url.password ||
+      !sameCampus || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) {
+    throw new Error('Invalid campus calendar request');
+  }
+  return fetchPinnedPublicText(url, { timeoutMs, accept, errorLabel: 'Campus calendar', resolveHost, requestHttps });
+}
+
+export async function fetchPublicCalendarText(input, { campusHost, timeoutMs = 5000, resolveHost, requestHttps } = {}) {
+  const url = new URL(input);
+  const base = campusHostIdentity(campusHost ?? '');
+  const strictHost = !campusBaseHost(campusHost ?? '');
+  const sameCampus = strictHost ? url.hostname.toLowerCase() === base :
+    base && (url.hostname.toLowerCase() === base || url.hostname.toLowerCase().endsWith(`.${base}`));
   const publicGoogleCalendar = url.hostname === 'calendar.google.com' && /^\/calendar\/ical\//.test(url.pathname);
   const public25LiveCalendar = url.hostname === '25livepub.collegenet.com' &&
     /^\/calendars\/[a-z0-9_-]{1,100}\.ics$/i.test(url.pathname);
-  if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+  if (url.protocol !== 'https:' || hasExplicitPort(input) || url.port || url.username || url.password ||
       (!sameCampus && !publicGoogleCalendar && !public25LiveCalendar) ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) {
     throw new Error('Invalid public campus calendar feed request');
   }
   return fetchPinnedPublicText(url, {
     timeoutMs,
+    resolveHost,
+    requestHttps,
     accept: 'text/calendar, text/html, application/xhtml+xml, application/json;q=0.9, */*;q=0.8',
     errorLabel: 'Campus feed',
   });

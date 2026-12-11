@@ -35,6 +35,33 @@ test('distinct campus hosts with a shared provider slug remain in general discov
   assert.deepEqual(listCampusInvolveCandidates(rows), []);
 });
 
+test('public IPEDS non-.edu homepages enter the interleaved campus cohort with exact-host identity', () => {
+  const rows = [
+    campus('100080', { homepage: 'http://www.example.ac.uk/about?ref=ipeds#top' }),
+    campus('100081', { homepage: 'https://portal.example.ac.uk/' }),
+    campus('100082', { homepage: 'https://www.example.ac.uk:443/' }),
+    campus('100083', { homepage: 'https://example.org:8443/' }),
+    campus('100084', { homepage: 'ftp://example.net/' }),
+    campus('100087', { homepage: 'https://192.0.2.10/' }),
+    campus('100088', { homepage: 'https://campus.example.123/' }),
+  ];
+  const candidates = listCampusDiscoveryCandidates(rows);
+  assert.deepEqual(candidates.map(row => row.campusId), ['100080', '100081']);
+  assert.deepEqual(candidates.map(row => [row.origin, row.slug, row.isNonEdu]), [
+    ['https://www.example.ac.uk/about', 'www.example.ac.uk', true],
+    ['https://portal.example.ac.uk/', 'portal.example.ac.uk', true],
+  ]);
+  assert.deepEqual(listCampusInvolveCandidates(rows), []);
+});
+
+test('non-.edu campus identity deduplicates records by host even when safe paths differ', () => {
+  const rows = [
+    campus('100085', { homepage: 'https://example.ac.uk/north' }),
+    campus('100086', { homepage: 'https://example.ac.uk/south' }),
+  ];
+  assert.deepEqual(listCampusDiscoveryCandidates(rows), []);
+});
+
 test('duplicate records on the exact same campus host remain excluded from general discovery', () => {
   const rows = [
     campus('100020', { homepage: 'https://shared.fixture.edu/north' }),
