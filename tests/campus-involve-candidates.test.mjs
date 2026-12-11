@@ -104,6 +104,43 @@ test('general 100-campus discovery cohort interleaves levels across unique hosts
   assert.deepEqual(first, listCampusDiscoveryCandidates(rows.slice().reverse()).slice(0, campusInvolveBatchSize));
 });
 
+test('general cohorts balance host classes at each IPEDS level without losing candidates', () => {
+  const rows = [
+    ...Array.from({ length: 180 }, (_, index) => campus(String(100000 + index), {
+      institution_type: 'two-year', homepage: `https://two-edu-${index}.fixture.edu/`,
+    })),
+    ...Array.from({ length: 20 }, (_, index) => campus(String(110000 + index), {
+      institution_type: 'two-year', homepage: `https://two-open-${index}.ac.uk/`,
+    })),
+    ...Array.from({ length: 190 }, (_, index) => campus(String(200000 + index), {
+      institution_type: 'four-year', homepage: `https://four-edu-${index}.fixture.edu/`,
+    })),
+    ...Array.from({ length: 10 }, (_, index) => campus(String(210000 + index), {
+      institution_type: 'four-year', homepage: `https://four-open-${index}.ac.uk/`,
+    })),
+  ];
+  const candidates = listCampusDiscoveryCandidates(rows);
+  const first = candidates.slice(0, campusInvolveBatchSize);
+  const second = candidates.slice(campusInvolveBatchSize, campusInvolveBatchSize * 2);
+  const strata = cohort => ({
+    twoYear: cohort.filter(row => row.institutionType === 'two-year').length,
+    fourYear: cohort.filter(row => row.institutionType === 'four-year').length,
+    twoYearNonEdu: cohort.filter(row => row.institutionType === 'two-year' && row.isNonEdu).length,
+    fourYearNonEdu: cohort.filter(row => row.institutionType === 'four-year' && row.isNonEdu).length,
+  });
+
+  assert.equal(candidates.length, rows.length);
+  assert.equal(new Set(candidates.map(row => row.campusId)).size, rows.length);
+  for (const cohort of [first, second]) {
+    const counts = strata(cohort);
+    assert.equal(counts.twoYear, 50);
+    assert.equal(counts.fourYear, 50);
+    assert.ok(counts.twoYearNonEdu >= 4 && counts.twoYearNonEdu <= 6);
+    assert.ok(counts.fourYearNonEdu >= 2 && counts.fourYearNonEdu <= 3);
+  }
+  assert.deepEqual(candidates, listCampusDiscoveryCandidates(rows.slice().reverse()));
+});
+
 test('IPEDS coordinates resolve multi-time-zone states and invalid coordinates stay excluded', () => {
   const rows = [
     campus('100010', { state: 'TX', latitude: 31.8, longitude: -106.5 }),

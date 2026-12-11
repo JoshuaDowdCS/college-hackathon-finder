@@ -74,9 +74,34 @@ function interleaveCampusLevels(eligible) {
     eligible.filter(row => row.institutionType === type).sort((a, b) => a.campusId.localeCompare(b.campusId)),
   ]));
 
+  const byHostClass = rows => {
+    const buckets = [
+      rows.filter(row => !row.isNonEdu),
+      rows.filter(row => row.isNonEdu),
+    ];
+    const indices = [0, 0];
+    const ordered = [];
+    while (ordered.length < rows.length) {
+      const next = buckets.map((bucket, index) => ({
+        index,
+        row: bucket[indices[index]],
+        midpoint: bucket[indices[index]] ? (indices[index] + 0.5) / bucket.length : Infinity,
+      })).filter(item => item.row);
+      if (!next.length) break;
+      next.sort((a, b) => a.midpoint - b.midpoint || a.index - b.index ||
+        a.row.campusId.localeCompare(b.row.campusId));
+      const selected = next[0];
+      ordered.push(selected.row);
+      indices[selected.index] += 1;
+    }
+    return ordered;
+  };
+  for (const [type, rows] of byType) byType.set(type, byHostClass(rows));
+
   // Interleave IPEDS levels so a full 100-campus cohort cannot be consumed by
-  // one level before the other is reached. Start with the level whose first
-  // campus ID sorts first, making the order deterministic and type-neutral.
+  // one level before the other is reached. Within each level, the host classes
+  // are proportionally interleaved so the initial pilot represents the source
+  // population. Start with the level whose first campus ID sorts first.
   const firstType = byType.get('two-year')[0]?.campusId.localeCompare(byType.get('four-year')[0]?.campusId ?? '\uffff') <= 0
     ? 'two-year' : 'four-year';
   const types = [firstType, firstType === 'two-year' ? 'four-year' : 'two-year'];
