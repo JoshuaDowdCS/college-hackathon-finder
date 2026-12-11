@@ -439,6 +439,27 @@ test('Localist follows the documented 2.2 size and total pagination metadata', a
   assert.equal(leads.length, 2);
 });
 
+test('Localist allows an empty zero-page result but rejects events reported on zero pages', () => {
+  assert.equal(parseLocalistPage(responseV22([], 1, 0), source, range).eventCount, 0);
+  assert.throws(
+    () => parseLocalistPage(responseV22([listing()], 1, 0), source, range),
+    /Inconsistent Localist pagination total/,
+  );
+});
+
+test('Localist rejects a page number greater than its documented total', async t => {
+  t.mock.method(globalThis, 'fetch', async value => {
+    const page = Number(new URL(value).searchParams.get('page'));
+    return new Response(page === 1
+      ? response([listing({ id: 91 })], 1, 2)
+      : responseV22([listing({ id: 92 })], 2, 1));
+  });
+  await assert.rejects(
+    makeLocalistSource(source, { terms: ['hackathon'] }).fetchLeads(new Date('2027-01-02T12:00:00Z')),
+    /Inconsistent Localist pagination total/,
+  );
+});
+
 test('Localist treats total_items as event count and total as page count', async t => {
   const pages = [];
   t.mock.method(globalThis, 'fetch', async value => {

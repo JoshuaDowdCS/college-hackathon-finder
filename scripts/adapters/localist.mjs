@@ -150,6 +150,12 @@ function parseLead(data, id, status, source, range) {
 
 export function parseLocalistPage(markup, source, range) {
   const result = searchResult.parse(JSON.parse(markup));
+  const { current, total } = result.page;
+  if (total !== undefined && (total === 0
+    ? current !== 1 || result.events.length > 0
+    : current > total)) {
+    throw new Error('Inconsistent Localist pagination total');
+  }
   const leads = [];
   const withdrawnIds = new Set();
   for (const raw of result.events) {
@@ -166,9 +172,9 @@ export function parseLocalistPage(markup, source, range) {
     if (lead) leads.push(lead);
   }
   return {
-    current: result.page.current,
+    current,
     nextPage: result.page.next_page,
-    totalPages: result.page.total,
+    totalPages: total,
     totalItems: result.page.total_items,
     eventCount: result.events.length,
     leads: leads.filter(lead => !withdrawnIds.has(lead.id)),
