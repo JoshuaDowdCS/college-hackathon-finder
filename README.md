@@ -91,6 +91,8 @@ With `--include-leads`, the command still returns the verified catalog in
 `RESEARCH_DATABASE_URL`. It applies the same inclusive date bounds and counts
 undated leads separately. The report deduplicates exact source identities
 where supported. Catalog and archive truncation are reported separately.
+Undated campus series appear separately in `discovery.undatedSeries`; they stay
+unresolved and are not included in dated lead or upcoming-edition counts.
 The research CLI can show unresolved archive records:
 
 ```sh
