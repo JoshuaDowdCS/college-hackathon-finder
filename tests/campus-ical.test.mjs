@@ -829,8 +829,8 @@ test('JSON-LD stores explicitly qualified undated series and links later dated e
   const noOrganizerAtEventPage = parseCampusJsonLd(pageWithoutEventUrl,{
     ...context, sourceUrl:'https://www.fixture.edu/events/calendar-page',
   },range);
-  assert.equal(noOrganizerAtHomepage.leads[0].details.seriesKey,noOrganizerAtEventPage.leads[0].details.seriesKey,
-    'without a separate organizer URL, campus source identity plus normalized title links pages');
+  assert.notEqual(noOrganizerAtHomepage.leads[0].details.seriesKey,noOrganizerAtEventPage.leads[0].details.seriesKey,
+    'without a separate organizer URL, the validated fetched page keeps same-title events distinct');
 });
 
 test('Schema.org Event JSON-LD discovers nested main entities and ItemList entries', () => {

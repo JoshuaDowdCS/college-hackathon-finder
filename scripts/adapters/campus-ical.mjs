@@ -715,7 +715,7 @@ export function parseCampusJsonLd(markup, { id, state, timeZone, sourceUrl }, { 
       const eventIdentityValue = typeof value.url === 'string' ? value.url :
         typeof value['@id'] === 'string' && /^(?:https?:|\/{1,2}|\.\.?\/|[#?])|^[^:\s]+\//i.test(value['@id'].trim())
           ? value['@id'] : null;
-      const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(eventIdentityValue, sourceUrl), title);
+      const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(eventIdentityValue, sourceUrl) ?? sourceUrl, title);
       const locationVocabulary = eventVocabulary(value.location?.['@context'], vocabulary);
       const locationValue = typeof value.location === 'string' ? value.location :
         usesSchemaField('name', locationVocabulary) ? value.location?.name : null;
@@ -936,7 +936,7 @@ export function parseCampusMicrodata(markup, { id, state, timeZone, sourceUrl },
     const endsOn = schemaDate(first('endDate')?.value || first('endDate')?.text, timeZone);
     const place = first('location');
     const location = (place?.childScope?.props.find(item => item.property === 'name')?.value || place?.childScope?.props.find(item => item.property === 'name')?.text || place?.value || place?.text || '').trim().slice(0, 240) || null;
-    const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(candidate, sourceUrl), title);
+    const seriesKey = campusSeriesKey(id, campusEventIdentityUrl(candidate, sourceUrl) ?? sourceUrl, title);
     if (!startValue) {
       const series = undatedCampusSeries(id, {
         state, sourceUrl, title, seriesKey, organizerCandidate: eventUrl, location,
