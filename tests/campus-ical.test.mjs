@@ -1105,10 +1105,14 @@ END:VEVENT`);
 test('campus source persists undated structured series from the already-fetched page only', async () => {
   const pageUrls = [];
   let feedRequests = 0;
-  const page = `<script type="application/ld+json">${JSON.stringify({
-    '@type':'Hackathon', '@id':'https://www.fixture.edu/events/jsonld-series',
-    name:'Innovation Weekend', url:'/events/jsonld-series',
-  })}</script>
+  const page = `<script type="application/ld+json">${JSON.stringify({ '@graph':[
+    { '@type':'Hackathon', '@id':'https://www.fixture.edu/events/jsonld-series',
+      name:'Innovation Weekend', url:'/events/jsonld-series' },
+    { '@type':'Hackathon', '@id':'https://www.fixture.edu/events/distinct-series-one',
+      name:'Distinct Series Hackathon', url:'/events/distinct-series-one' },
+    { '@type':'Hackathon', '@id':'https://www.fixture.edu/events/distinct-series-two',
+      name:'Distinct Series Hackathon', url:'/events/distinct-series-two' },
+  ] })}</script>
   <article class="h-event"><h2 class="p-name">Campus Hackathon Series</h2><a class="u-url" href="/events/h-event-series">Details</a></article>
   <article itemscope itemtype="https://schema.org/Hackathon"><meta itemprop="name" content="Microdata Innovation Weekend"><a itemprop="url" href="/events/microdata-series"></a></article>`;
   const source = makeCampusIcsSource(config, {
@@ -1120,8 +1124,12 @@ test('campus source persists undated structured series from the already-fetched 
   assert.equal(pageUrls[0],homepage);
   assert.equal(feedRequests,0);
   assert.deepEqual(result.leads.map(lead=>lead.title).sort(),[
-    'Campus Hackathon Series','Innovation Weekend','Microdata Innovation Weekend',
+    'Campus Hackathon Series','Distinct Series Hackathon','Distinct Series Hackathon',
+    'Innovation Weekend','Microdata Innovation Weekend',
   ]);
+  const distinctSeries = result.leads.filter(lead => lead.title === 'Distinct Series Hackathon');
+  assert.equal(new Set(distinctSeries.map(lead => lead.details.seriesKey)).size,2,
+    'same-title series with different campus URLs remain distinct');
   for (const lead of result.leads) {
     assert.equal(lead.details.startsOn,null);
     assert.equal(lead.details.undatedSeries,true);
