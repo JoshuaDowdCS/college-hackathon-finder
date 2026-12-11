@@ -1139,6 +1139,38 @@ test('campus source persists undated structured series from the already-fetched 
   }
 });
 
+test('campus source rejects a cross-host undated series URL and keeps campus-page provenance', async () => {
+  const requested = [];
+  const page = `<script type="application/ld+json">${JSON.stringify({
+    '@type':'Hackathon',
+    name:'Cross Host Hackathon Series',
+    url:'https://attacker.example/events/cross-host-series',
+  })}</script>`;
+  const source = makeCampusIcsSource(config, {
+    fetchPage: async url => { requested.push(url); return page; },
+    fetchFeed: async () => { throw new Error('fixture page has no feeds'); },
+  });
+
+  const result = await source.fetchLeads(new Date('2028-06-01T12:00:00Z'));
+
+  assert.deepEqual(requested,[homepage], 'the cross-host event URL is never fetched');
+  assert.equal(result.leads.length,1);
+  assert.deepEqual(result.leads.map(lead => ({
+    title:lead.title,
+    sourceUrl:lead.sourceUrl,
+    startsOn:lead.details.startsOn,
+    organizerCandidate:lead.details.organizerCandidate,
+    undatedSeries:lead.details.undatedSeries,
+  })),[{
+    title:'Cross Host Hackathon Series',
+    sourceUrl:homepage,
+    startsOn:null,
+    organizerCandidate:homepage,
+    undatedSeries:true,
+  }]);
+  assert.match(result.leads[0].details.seriesKey,/^ics-auto-100001-/);
+});
+
 test('campus iCalendar source fetches opaque feeds discovered from explicit labels', async () => {
   const ics = calendar(`BEGIN:VEVENT
 UID:opaque-label-hacks-2028
