@@ -35,6 +35,33 @@ test('distinct campus hosts with a shared provider slug remain in general discov
   assert.deepEqual(listCampusInvolveCandidates(rows), []);
 });
 
+test('public IPEDS non-.edu homepages enter the interleaved campus cohort with exact-host identity', () => {
+  const rows = [
+    campus('100080', { homepage: 'http://www.example.ac.uk/about?ref=ipeds#top' }),
+    campus('100081', { homepage: 'https://portal.example.ac.uk/' }),
+    campus('100082', { homepage: 'https://www.example.ac.uk:443/' }),
+    campus('100083', { homepage: 'https://example.org:8443/' }),
+    campus('100084', { homepage: 'ftp://example.net/' }),
+    campus('100087', { homepage: 'https://192.0.2.10/' }),
+    campus('100088', { homepage: 'https://campus.example.123/' }),
+  ];
+  const candidates = listCampusDiscoveryCandidates(rows);
+  assert.deepEqual(candidates.map(row => row.campusId), ['100080', '100081']);
+  assert.deepEqual(candidates.map(row => [row.origin, row.slug, row.isNonEdu]), [
+    ['https://www.example.ac.uk/about', 'www.example.ac.uk', true],
+    ['https://portal.example.ac.uk/', 'portal.example.ac.uk', true],
+  ]);
+  assert.deepEqual(listCampusInvolveCandidates(rows), []);
+});
+
+test('non-.edu campus identity deduplicates records by host even when safe paths differ', () => {
+  const rows = [
+    campus('100085', { homepage: 'https://example.ac.uk/north' }),
+    campus('100086', { homepage: 'https://example.ac.uk/south' }),
+  ];
+  assert.deepEqual(listCampusDiscoveryCandidates(rows), []);
+});
+
 test('duplicate records on the exact same campus host remain excluded from general discovery', () => {
   const rows = [
     campus('100020', { homepage: 'https://shared.fixture.edu/north' }),
@@ -75,6 +102,54 @@ test('general 100-campus discovery cohort interleaves levels across unique hosts
   assert.equal(first.filter(row => row.institutionType === 'two-year').length, 50);
   assert.equal(first.filter(row => row.institutionType === 'four-year').length, 50);
   assert.deepEqual(first, listCampusDiscoveryCandidates(rows.slice().reverse()).slice(0, campusInvolveBatchSize));
+});
+
+test('general cohorts balance host classes at each IPEDS level without losing candidates', () => {
+  const rows = [
+    ...Array.from({ length: 180 }, (_, index) => campus(String(100000 + index), {
+      institution_type: 'two-year', homepage: `https://two-edu-${index}.fixture.edu/`,
+    })),
+    ...Array.from({ length: 20 }, (_, index) => campus(String(110000 + index), {
+      institution_type: 'two-year', homepage: `https://two-open-${index}.ac.uk/`,
+    })),
+    ...Array.from({ length: 190 }, (_, index) => campus(String(200000 + index), {
+      institution_type: 'four-year', homepage: `https://four-edu-${index}.fixture.edu/`,
+    })),
+    ...Array.from({ length: 10 }, (_, index) => campus(String(210000 + index), {
+      institution_type: 'four-year', homepage: `https://four-open-${index}.ac.uk/`,
+    })),
+  ];
+  const candidates = listCampusDiscoveryCandidates(rows);
+  const first = candidates.slice(0, campusInvolveBatchSize);
+  const second = candidates.slice(campusInvolveBatchSize, campusInvolveBatchSize * 2);
+  const strata = cohort => ({
+    twoYear: cohort.filter(row => row.institutionType === 'two-year').length,
+    fourYear: cohort.filter(row => row.institutionType === 'four-year').length,
+    twoYearNonEdu: cohort.filter(row => row.institutionType === 'two-year' && row.isNonEdu).length,
+    fourYearNonEdu: cohort.filter(row => row.institutionType === 'four-year' && row.isNonEdu).length,
+  });
+
+  assert.equal(candidates.length, rows.length);
+  assert.equal(new Set(candidates.map(row => row.campusId)).size, rows.length);
+  for (const cohort of [first, second]) {
+    const counts = strata(cohort);
+    assert.equal(counts.twoYear, 50);
+    assert.equal(counts.fourYear, 50);
+    assert.ok(counts.twoYearNonEdu >= 4 && counts.twoYearNonEdu <= 6);
+    assert.ok(counts.fourYearNonEdu >= 2 && counts.fourYearNonEdu <= 3);
+  }
+  assert.deepEqual(candidates, listCampusDiscoveryCandidates(rows.slice().reverse()));
+});
+
+test('general cohort ordering drains the sole host class when an IPEDS level is absent', () => {
+  const rows = [
+    campus('100090', { homepage: 'https://first.example.ac.uk/' }),
+    campus('100091', { homepage: 'https://second.example.ac.uk/' }),
+  ];
+  const candidates = listCampusDiscoveryCandidates(rows);
+
+  assert.deepEqual(candidates.map(row => row.campusId), ['100090', '100091']);
+  assert.ok(candidates.every(row => row.isNonEdu));
 });
 
 test('IPEDS coordinates resolve multi-time-zone states and invalid coordinates stay excluded', () => {

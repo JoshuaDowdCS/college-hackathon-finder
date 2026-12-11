@@ -2,7 +2,7 @@ import { transaction } from './db.mjs';
 
 const cohortId = 'campus-provider-cohort';
 const dailyIntervalMs = 24 * 60 * 60 * 1000;
-const currentOrderingVersion = 'ipeds-level-interleave-v1';
+const currentOrderingVersion = 'ipeds-level-interleave-v2';
 
 export function cohortProvidersAttempted(campuses, health, sourceIdsFor, startedAt) {
   const startedMs = new Date(startedAt).getTime();
@@ -22,6 +22,7 @@ export function campusDiscoveryProviderIds(campus, { includeInvolve = true, loca
       !localistSourceIds.every(id => typeof id === 'string' && id.startsWith(`localist-auto-${campus.campusId}-`))) {
     throw new TypeError('Invalid campus provider configuration');
   }
+  if (campus.isNonEdu) return [`ics-auto-${campus.campusId}`];
   return [
     ...(includeInvolve ? [`involve-${campus.campusId}`] : []),
     `tribe-${campus.campusId}`,

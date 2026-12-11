@@ -4,7 +4,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { braveAttemptDue, braveBudgetExhausted, braveMaxPerRefresh, braveMonthlyQueryLimit, loadBravePilot, reserveBraveAttempt, selectBravePilotIds } from '../scripts/brave-search-policy.mjs';
 import { database } from '../scripts/db.mjs';
-import { listCampusDiscoveryCandidates, listCampusInvolveCandidates } from '../scripts/campus-involve-candidates.mjs';
+import { listCampusDiscoveryCandidates, listCampusInvolveCandidates, selectCampusCalendarRetries } from '../scripts/campus-involve-candidates.mjs';
 import { campusDiscoveryProviderIds, cohortProvidersAttempted, planCampusDiscoveryCohort, selectNextCampusCohort } from '../scripts/campus-discovery-state.mjs';
 import { refreshSources } from '../scripts/discovery-refresh.mjs';
 
@@ -59,7 +59,7 @@ test('legacy active cohort survives interruption, then starts one clean interlea
   let health = new Map(initialIds.map(id => [`provider-${id}`, { last_attempt: now }]));
   let active = await planCampusDiscoveryCohort(db, newOrder, health, providers, { now, limit: 100 });
   assert.deepEqual(active.map(campus => campus.campusId), newOrder.slice(0, 100).map(campus => campus.campusId));
-  assert.equal(db.state.ordering_version, 'ipeds-level-interleave-v1');
+  assert.equal(db.state.ordering_version, 'ipeds-level-interleave-v2');
   const visited = active.map(campus => campus.campusId);
 
   while (visited.length < newOrder.length) {
@@ -120,6 +120,23 @@ test('ambiguous Involve slugs do not hold an otherwise complete discovery cohort
   assert.equal(cohortProvidersAttempted([north], health, providers, startedAt), false);
 });
 
+test('non-.edu campuses carry only their iCalendar provider attempt through cohort planning', () => {
+  const campus = { campusId: '100090', campusName: 'Fixture Campus', isNonEdu: true };
+  const providerIds = campusDiscoveryProviderIds(campus, {
+    includeInvolve: true,
+    localistSourceIds: ['localist-auto-100090-root'],
+  });
+  assert.deepEqual(providerIds, ['ics-auto-100090']);
+  assert.equal(providerIds.some(id => /^(?:involve|tribe|livewhale|localist-auto|websearch|tavily-search)-/.test(id)), false);
+
+  const startedAt = new Date('2026-12-01T00:00:00Z');
+  const health = new Map([['ics-auto-100090', { last_attempt: new Date(startedAt.getTime() - 1000), error: 'HTTP 503' }]]);
+  assert.equal(cohortProvidersAttempted([campus], health, () => providerIds, startedAt), false);
+  health.set('ics-auto-100090', { last_attempt: new Date(startedAt.getTime() + 1000), error: 'HTTP 503' });
+  assert.equal(cohortProvidersAttempted([campus], health, () => providerIds, startedAt), true);
+  assert.deepEqual(selectCampusCalendarRetries([campus], health, 'ics-auto', { now: new Date(startedAt.getTime() + 25 * 60 * 60 * 1000) }), [campus]);
+});
+
 test('an expanded candidate set resumes the active cohort and reaches new rows before its cursor on wraparound', async () => {
   const campuses = ['added-before', 'old-a', 'old-b', 'added-after', 'old-c']
     .map(campusId => ({ campusId }));
@@ -141,13 +158,13 @@ test('an expanded candidate set resumes the active cohort and reaches new rows b
   let now = new Date(startedAt.getTime() + 25 * 60 * 60 * 1000);
   let health = new Map(resumed.map(campus => [`provider-${campus.campusId}`, { last_attempt: now }]));
   let next = await planCampusDiscoveryCohort(db, campuses, health, providers, { now, limit: 2 });
-  assert.deepEqual(next.map(campus => campus.campusId), ['added-after', 'old-c']);
+  assert.deepEqual(next.map(campus => campus.campusId), ['added-before', 'old-a']);
   assert.ok(next.length <= 2);
 
   now = new Date(now.getTime() + 25 * 60 * 60 * 1000);
   health = new Map(next.map(campus => [`provider-${campus.campusId}`, { last_attempt: now }]));
   next = await planCampusDiscoveryCohort(db, campuses, health, providers, { now, limit: 2 });
-  assert.deepEqual(next.map(campus => campus.campusId), ['added-before', 'old-a']);
+  assert.deepEqual(next.map(campus => campus.campusId), ['old-b', 'added-after']);
   assert.ok(next.length <= 2);
 });
 

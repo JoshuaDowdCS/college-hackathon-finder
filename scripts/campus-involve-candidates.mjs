@@ -1,4 +1,5 @@
 import tzlookup from '@photostructure/tz-lookup';
+import { isIP } from 'node:net';
 
 const timezoneByState = Object.freeze({
   AL: 'America/Chicago', AR: 'America/Chicago', CA: 'America/Los_Angeles', CO: 'America/Denver',
@@ -28,21 +29,28 @@ function campusTimeZone(campus) {
   return timezoneByState[campus.state] ?? null;
 }
 
-function eduSite(homepage) {
+function campusSite(homepage) {
   try {
-    const input = new URL(homepage.includes('://') ? homepage : `https://${homepage}`);
-    if (input.port || input.username || input.password) return null;
+    const raw = /^[a-z][a-z0-9+.-]*:\/\//i.test(homepage) ? homepage : `https://${homepage}`;
+    const authority = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0];
+    if (authority.includes(':') || authority.includes('@')) return null;
+    const input = new URL(raw);
+    if (!['https:', 'http:'].includes(input.protocol) || input.port || input.username || input.password) return null;
     const host = input.hostname.toLowerCase();
-    if (!host.endsWith('.edu') || host === 'edu') return null;
-    const labels = host.slice(0, -4).split('.');
-    const label = labels.at(-1);
-    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(label) ? { slug: label, origin: `https://${host}/` } : null;
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host) ||
+        !/^[a-z]{2,63}$/.test(host.split('.').at(-1))) return null;
+    if (isIP(host)) return null;
+    if (/\.(?:local|localhost|internal|invalid|test|example|onion)$/i.test(host)) return null;
+    const isEdu = host.endsWith('.edu') && host !== 'edu';
+    const labels = host.split('.');
+    const slug = isEdu ? labels.at(-2) : host;
+    return { slug, origin: `https://${host}${isEdu ? '/' : input.pathname}`, isNonEdu: !isEdu, hostIdentity: host };
   } catch { return null; }
 }
 
 function campusRows(campuses) {
   return campuses.flatMap(campus => {
-    const site = eduSite(campus.homepage ?? '');
+    const site = campusSite(campus.homepage ?? '');
     if (!site) return [];
     return [{ campusId: campus.id, campusName: campus.name, state: campus.state, institutionType: campus.institution_type, homepage: campus.homepage, ...site, timeZone: campusTimeZone(campus) }];
   });
@@ -50,8 +58,8 @@ function campusRows(campuses) {
 
 function uniqueHostRows(rows) {
   const hostCounts = new Map();
-  for (const row of rows) hostCounts.set(row.origin, (hostCounts.get(row.origin) ?? 0) + 1);
-  return rows.filter(row => hostCounts.get(row.origin) === 1);
+  for (const row of rows) hostCounts.set(row.hostIdentity, (hostCounts.get(row.hostIdentity) ?? 0) + 1);
+  return rows.filter(row => hostCounts.get(row.hostIdentity) === 1);
 }
 
 function validCampusRows(rows) {
@@ -66,9 +74,34 @@ function interleaveCampusLevels(eligible) {
     eligible.filter(row => row.institutionType === type).sort((a, b) => a.campusId.localeCompare(b.campusId)),
   ]));
 
+  const byHostClass = rows => {
+    const buckets = [
+      rows.filter(row => !row.isNonEdu),
+      rows.filter(row => row.isNonEdu),
+    ];
+    const indices = [0, 0];
+    const ordered = [];
+    while (ordered.length < rows.length) {
+      const next = buckets.map((bucket, index) => ({
+        index,
+        row: bucket[indices[index]],
+        midpoint: bucket[indices[index]] ? (indices[index] + 0.5) / bucket.length : Infinity,
+      })).filter(item => item.row);
+      if (!next.length) break;
+      next.sort((a, b) => a.midpoint - b.midpoint || a.index - b.index ||
+        a.row.campusId.localeCompare(b.row.campusId));
+      const selected = next[0];
+      ordered.push(selected.row);
+      indices[selected.index] += 1;
+    }
+    return ordered;
+  };
+  for (const [type, rows] of byType) byType.set(type, byHostClass(rows));
+
   // Interleave IPEDS levels so a full 100-campus cohort cannot be consumed by
-  // one level before the other is reached. Start with the level whose first
-  // campus ID sorts first, making the order deterministic and type-neutral.
+  // one level before the other is reached. Within each level, the host classes
+  // are proportionally interleaved so the initial pilot represents the source
+  // population. Start with the level whose first campus ID sorts first.
   const firstType = byType.get('two-year')[0]?.campusId.localeCompare(byType.get('four-year')[0]?.campusId ?? '\uffff') <= 0
     ? 'two-year' : 'four-year';
   const types = [firstType, firstType === 'two-year' ? 'four-year' : 'two-year'];
@@ -94,7 +127,7 @@ export function listCampusDiscoveryCandidates(campuses) {
 }
 
 export function listCampusInvolveCandidates(campuses) {
-  const rows = campusRows(campuses);
+  const rows = campusRows(campuses).filter(row => !row.isNonEdu);
   const slugCounts = new Map();
   for (const row of rows) slugCounts.set(row.slug, (slugCounts.get(row.slug) ?? 0) + 1);
   const eligible = validCampusRows(rows).filter(row => slugCounts.get(row.slug) === 1);
@@ -102,7 +135,8 @@ export function listCampusInvolveCandidates(campuses) {
 }
 
 export function campusLocalistOrigins(homepage) {
-  const site = eduSite(homepage ?? '');
+  const site = campusSite(homepage ?? '');
+  if (site?.isNonEdu) return [];
   if (!site) return [];
   const host = new URL(site.origin).hostname.replace(/^www\./i, '');
   const base = host.replace(/^(?:events|calendar)\./i, '');

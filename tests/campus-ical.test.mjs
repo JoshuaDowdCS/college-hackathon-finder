@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { discoverCalendarFeeds, discoverCalendarPages, discoverCampusSyndicationFeeds, makeCampusIcsSource, parseCampusHEvents, parseCampusIcs, parseCampusJsonLd, parseCampusMicrodata, parseCampusSyndication } from '../scripts/adapters/campus-ical.mjs';
-import { fetchPublicCalendarText } from '../scripts/adapters/fetch-text.mjs';
+import { fetchPublicCalendarText, fetchPublicCampusPageText, fetchPublicEduText } from '../scripts/adapters/fetch-text.mjs';
 
 const homepage = 'https://www.fixture.edu/';
 const config = {
@@ -33,6 +34,17 @@ test('campus calendar discovery accepts same-campus ICS and public Google embeds
     'https://calendar.google.com/calendar/ical/public%40group.calendar.google.com/public/basic.ics',
     'https://fixture.edu/calendar.ics',
   ]);
+});
+
+test('.edu campus discovery continues to accept linked campus subdomains', () => {
+  const markup = '<a href="https://events.fixture.edu/hackathon">Hackathon</a>' +
+    '<a href="https://calendar.fixture.edu/events.ics">iCal</a>' +
+    '<link rel="alternate" type="application/rss+xml" href="https://news.fixture.edu/events.rss">';
+  assert.deepEqual(discoverCalendarPages(markup, homepage), [
+    'https://events.fixture.edu/hackathon', 'https://calendar.fixture.edu/events.ics',
+  ]);
+  assert.deepEqual(discoverCalendarFeeds(markup, homepage), ['https://calendar.fixture.edu/events.ics']);
+  assert.deepEqual(discoverCampusSyndicationFeeds(markup, homepage), ['https://news.fixture.edu/events.rss']);
 });
 
 test('campus calendar discovery expands repeated public Google embed src values', () => {
@@ -933,6 +945,17 @@ test('Microformats2 h-event parses bounded event identity, title, and explicit d
   assert.deepEqual(result.withdrawnIds, []);
 });
 
+test('non-.edu Microformats event identities accept the exact campus host and reject sibling hosts', () => {
+  const markup = url => `<article class="h-event"><h2 class="p-name">Campus Hackathon</h2>
+    <a class="u-url" href="${url}">Details</a><time class="dt-start" datetime="2028-05-03"></time></article>`;
+  const result = parseCampusHEvents(markup('https://www.fixture.ac.uk/events/hackathon') +
+    markup('https://events.fixture.ac.uk/events/hackathon'), {
+    id: 'ics-auto-100092', state: 'CA', timeZone: 'America/Los_Angeles', sourceUrl: 'https://www.fixture.ac.uk/',
+  }, range);
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.leads[0].details.organizerCandidate, 'https://www.fixture.ac.uk/events/hackathon');
+});
+
 test('Microformats2 stores an explicitly named undated series with same-campus identity', () => {
   const markup = `<article class="h-event"><h2 class="p-name">Campus Hackathon Series</h2>
     <a class="u-url" href="/events/series">Details</a><span class="p-location">Student Center</span></article>`;
@@ -1109,6 +1132,30 @@ END:VEVENT`);
   assert.equal(result.leads[0].id.startsWith(`${source.id}-`), true);
   assert.equal(result.leads[0].details.startsOn, '2028-01-03');
   assert.equal(result.leads[0].state, 'CA');
+});
+
+test('non-.edu campus iCalendar adapter discovers and parses a same-host feed end to end', async () => {
+  const nonEduHomepage = 'https://www.fixture.ac.uk/';
+  const nonEduFeed = 'https://www.fixture.ac.uk/calendars/hackathon.ics';
+  const nonEduConfig = { ...config, id: 'ics-auto-100093', campusId: '100093', homepage: nonEduHomepage };
+  const ics = calendar('BEGIN:VEVENT\r\nUID:fixture-ac-uk-hackathon\r\nDTSTART;VALUE=DATE:20280103\r\nSUMMARY:Fixture Campus Hackathon\r\nEND:VEVENT');
+  const source = makeCampusIcsSource(nonEduConfig, {
+    fetchPage: async (url, options) => {
+      assert.equal(url, nonEduHomepage);
+      assert.equal(options.campusHost, 'www.fixture.ac.uk');
+      return '<a href="/calendars/hackathon.ics">iCal</a>';
+    },
+    fetchFeed: async (url, options) => {
+      assert.equal(url, nonEduFeed);
+      assert.equal(options.campusHost, 'www.fixture.ac.uk');
+      return ics;
+    },
+  });
+  const result = await source.fetchLeads(new Date('2028-01-01T12:00:00Z'));
+  assert.equal(result.leads.length, 1);
+  assert.equal(result.leads[0].details.startsOn, '2028-01-03');
+  assert.match(result.leads[0].notes, /Confirm event details with the organizer/);
+  assert.equal(result.leads[0].sourceUrl, nonEduFeed);
 });
 
 test('campus source persists undated structured series from the already-fetched page only', async () => {
@@ -1388,6 +1435,129 @@ test('JSON-LD ignores ordinary script raw text and accepts only known Schema.org
     tag({ ...event, '@type':'https://schema.org/Hackathon' });
   const parsed = parseCampusJsonLd(markup, { id:config.id, state:config.state, timeZone:config.timeZone, sourceUrl:homepage }, range);
   assert.deepEqual(parsed.leads.map(lead => lead.declaredUrl), ['https://www.fixture.edu/events/fixture-hacks']);
+});
+
+test('non-.edu campus page and feed discovery use only the exact official hostname', () => {
+  const nonEdu = 'https://www.fixture.ac.uk/';
+  const markup = '<a href="/events/hackathon">Hackathon</a>' +
+    '<a href="https://events.fixture.ac.uk/events/hackathon">Other host hackathon</a>' +
+    '<a href="/feeds/events.ics">iCal</a>' +
+    '<a href="https://calendar.fixture.ac.uk/events.ics">Other host feed</a>';
+  assert.deepEqual(discoverCalendarPages(markup, nonEdu), [
+    'https://www.fixture.ac.uk/events/hackathon', 'https://www.fixture.ac.uk/feeds/events.ics',
+  ]);
+  assert.deepEqual(discoverCalendarFeeds(markup, nonEdu), ['https://www.fixture.ac.uk/feeds/events.ics']);
+  assert.deepEqual(discoverCampusSyndicationFeeds(
+    '<link rel="alternate" type="application/rss+xml" href="/events.rss">' +
+    '<link rel="alternate" type="application/rss+xml" href="https://events.fixture.ac.uk/events.rss">', nonEdu),
+  ['https://www.fixture.ac.uk/events.rss']);
+  assert.deepEqual(discoverCalendarFeeds(
+    '<a href="https://calendar.google.com/calendar/embed?src=fixture%40group.calendar.google.com">Google</a>' +
+    '<a href="https://25livepub.collegenet.com/calendars/fixture-calendar.ics">25Live</a>' +
+    '<a href="https://other.example.net/events.ics">Unlisted host</a>', nonEdu), [
+    'https://calendar.google.com/calendar/ical/fixture%40group.calendar.google.com/public/basic.ics',
+    'https://25livepub.collegenet.com/calendars/fixture-calendar.ics',
+  ]);
+});
+
+test('non-.edu page event identities must stay on the exact hostname', () => {
+  const tag = value => `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+  const event = { '@type': 'Event', name: 'Fixture Hackathon', startDate: '2028-01-03' };
+  const parsed = parseCampusJsonLd(
+    tag({ ...event, url: 'https://www.fixture.ac.uk/event' }) +
+    tag({ ...event, url: 'https://events.fixture.ac.uk/event' }) +
+    tag({ ...event, url: 'https://attackerfixture.ac.uk/event' }),
+    { id: 'ics-auto-100091', state: 'CA', timeZone: 'America/Los_Angeles', sourceUrl: 'https://www.fixture.ac.uk/' }, range,
+  );
+  assert.deepEqual(parsed.leads.map(lead => lead.details.organizerCandidate), [
+    'https://www.fixture.ac.uk/event', 'https://www.fixture.ac.uk/',
+  ]);
+});
+
+test('.edu campus events retain valid external HTTPS organizer candidates', () => {
+  const markup = `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'Event', name: 'Fixture Hackathon', startDate: '2028-01-03',
+    url: 'https://organizer.example.org/fixture-hackathon',
+  })}</script>`;
+  const parsed = parseCampusJsonLd(markup, {
+    id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: homepage,
+  }, range);
+  assert.equal(parsed.leads[0].declaredUrl, 'https://organizer.example.org/fixture-hackathon');
+});
+
+test('non-.edu campus fetches require exact-host feeds and retain pinned HTTPS redirect rejection', async t => {
+  const unexpected = () => assert.fail('Unsafe feed should not connect');
+  await assert.rejects(fetchPublicEduText('https://www.fixture.ac.uk/', { resolveHost: unexpected, requestHttps: unexpected }), /Invalid campus calendar request/);
+  await assert.rejects(fetchPublicCampusPageText('https://events.fixture.ac.uk/', {
+    campusHost: 'www.fixture.ac.uk', resolveHost: unexpected, requestHttps: unexpected,
+  }), /Invalid campus calendar request/);
+  for (const [homepageUrl, campusHost] of [
+    ['https://192.0.2.10/', '192.0.2.10'],
+    ['https://campus.example.123/', 'campus.example.123'],
+    ['https://campus.example.test/', 'campus.example.test'],
+  ]) {
+    await assert.rejects(fetchPublicCampusPageText(homepageUrl, {
+      campusHost, resolveHost: unexpected, requestHttps: unexpected,
+    }), /Invalid (?:URL|campus calendar request)/);
+  }
+  await assert.rejects(fetchPublicCalendarText('https://events.fixture.ac.uk/events.ics', {
+    campusHost: 'www.fixture.ac.uk', resolveHost: unexpected, requestHttps: unexpected,
+  }), /Invalid public campus calendar feed request/);
+  const resolveHost = t.mock.fn(async hostname => {
+    assert.equal(hostname, 'www.fixture.ac.uk');
+    return { address: '93.184.216.34', family: 4 };
+  });
+  const requestHttps = t.mock.fn((url, options, onResponse) => {
+    assert.equal(url.href, 'https://www.fixture.ac.uk/');
+    assert.equal(options.servername, url.hostname);
+    options.lookup('ignored.invalid', {}, (error, address, family) => {
+      assert.equal(error, null);
+      assert.equal(address, '93.184.216.34');
+      assert.equal(family, 4);
+    });
+    const request = new EventEmitter();
+    const response = new EventEmitter();
+    response.statusCode = 302;
+    response.destroy = error => response.emit('error', error);
+    request.setTimeout = timeout => assert.equal(timeout, 5000);
+    request.destroy = error => request.emit('error', error);
+    request.end = () => onResponse(response);
+    return request;
+  });
+  await assert.rejects(fetchPublicCampusPageText('https://www.fixture.ac.uk/', {
+    campusHost: 'www.fixture.ac.uk', resolveHost, requestHttps,
+  }), /HTTP 302/);
+  assert.equal(resolveHost.mock.callCount(), 1);
+  assert.equal(requestHttps.mock.callCount(), 1);
+});
+
+test('non-.edu same-host calendar feeds pin public IPv4 and reject redirects', async t => {
+  const resolveHost = t.mock.fn(async hostname => {
+    assert.equal(hostname, 'www.fixture.ac.uk');
+    return { address: '93.184.216.34', family: 4 };
+  });
+  const requestHttps = t.mock.fn((url, options, onResponse) => {
+    assert.equal(url.href, 'https://www.fixture.ac.uk/events.ics');
+    assert.equal(options.servername, url.hostname);
+    assert.equal(options.family, 4);
+    options.lookup('untrusted.invalid', { all: true }, (error, addresses) => {
+      assert.equal(error, null);
+      assert.deepEqual(addresses, [{ address: '93.184.216.34', family: 4 }]);
+    });
+    const request = new EventEmitter();
+    const response = new EventEmitter();
+    response.statusCode = 302;
+    response.destroy = error => response.emit('error', error);
+    request.setTimeout = timeout => assert.equal(timeout, 5000);
+    request.destroy = error => request.emit('error', error);
+    request.end = () => onResponse(response);
+    return request;
+  });
+  await assert.rejects(fetchPublicCalendarText('https://www.fixture.ac.uk/events.ics', {
+    campusHost: 'www.fixture.ac.uk', resolveHost, requestHttps,
+  }), /HTTP 302/);
+  assert.equal(resolveHost.mock.callCount(), 1);
+  assert.equal(requestHttps.mock.callCount(), 1);
 });
 
 test('JSON-LD event properties cannot be remapped to publication or article fields', () => {
