@@ -384,6 +384,24 @@ function xmlElement(block, names) {
   return xmlText(xmlElementRaw(block, names));
 }
 
+function syndicationLink(block) {
+  const links = /<((?:[\w.-]+:)?link)\b([^>]*?)(?:\/\s*>|>([\s\S]*?)<\/\1\s*>)/gi;
+  for (const match of block.matchAll(links)) {
+    const attrs = attributes(`<${match[1]} ${match[2]}>`);
+    const rel = attrs.get('rel')?.trim();
+    if (attrs.has('rel') && rel?.toLowerCase() !== 'alternate') {
+      let relation;
+      try { relation = new URL(rel); } catch { relation = null; }
+      if (!relation || relation.protocol !== 'http:' || relation.hostname !== 'www.iana.org' ||
+          relation.port || relation.username || relation.password ||
+          relation.pathname !== '/assignments/relation/alternate' || relation.search || relation.hash) continue;
+    }
+    const value = attrs.get('href') || xmlText(match[3] ?? '');
+    if (value) return value;
+  }
+  return '';
+}
+
 function syndicationPlainText(value) {
   if (typeof value !== 'string' || value.length > syndicationDescriptionMaxRawLength) return '';
   // Decode nested XML/HTML entities before stripping markup. This is bounded
@@ -456,7 +474,7 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     const block = match[2];
     const title = xmlElement(block, ['title']).slice(0, 161);
     const explicitId = xmlElement(block, ['guid', 'id']);
-    const explicitLink = xmlElement(block, ['link']);
+    const explicitLink = syndicationLink(block);
     const identity = explicitId || explicitLink || block;
     const leadId = stableId(id, JSON.stringify(['syndication', canonicalFeed, identity]));
     const markLegacy = () => {
@@ -491,9 +509,7 @@ export function parseCampusSyndication(markup, { id, state, timeZone, sourceUrl 
     const startsOn = schemaDate(startValue, timeZone);
     const endsOn = schemaDate(endValue, timeZone);
     if (!startsOn || startsOn < today || startsOn >= through || (endsOn && endsOn < startsOn)) continue;
-    const linkTag = /<(?:[\w.-]+:)?link\b[^>]*>/i.exec(block)?.[0] ?? '';
-    const link = explicitLink || attributes(linkTag).get('href') || '';
-    const organizerCandidate = pageEventUrl(link, sourceUrl);
+    const organizerCandidate = pageEventUrl(explicitLink, sourceUrl);
     markLegacy();
     leads.set(leadId, {
       id: leadId, title, state, sourceUrl,

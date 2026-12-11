@@ -268,15 +268,24 @@ test('campus RSS and Atom parsers require explicit event dates and reject unsafe
   assert.equal(result.leads[0].details.organizerCandidate, 'https://fixture.edu/events/spring-hacks');
   const atom = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:fixture.edu,2028:event:3</id>
     <title>Atom Hackathon</title><startDate>2028-01-05</startDate>
-    <link rel="alternate" href="https://fixture.edu/events/atom-hacks" /></entry></feed>`;
+    <link rel="self" href="${feedUrl}" /><link href="https://fixture.edu/events/atom-hacks" /></entry></feed>`;
   const atomResult = parseCampusSyndication(atom, {
     id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: feedUrl,
   }, range);
   assert.equal(atomResult.leads[0].title, 'Atom Hackathon');
   assert.equal(atomResult.leads[0].details.organizerCandidate, 'https://fixture.edu/events/atom-hacks');
+  const relationUriAtom = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:fixture.edu,2028:event:30</id>
+    <title>Relation URI Hackathon</title><startDate>2028-01-05</startDate>
+    <link rel="https://fixture.edu/rels/alternate" href="https://fixture.edu/events/not-the-alternate" />
+    <link rel="http://www.iana.org/assignments/relation/alternate" href="https://fixture.edu/events/relation-uri-alternate" />
+    </entry></feed>`;
+  const relationUriResult = parseCampusSyndication(relationUriAtom, {
+    id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: feedUrl,
+  }, range);
+  assert.equal(relationUriResult.leads[0].details.organizerCandidate, 'https://fixture.edu/events/relation-uri-alternate');
   const prefixedAtom = `<atom:feed xmlns:atom="http://www.w3.org/2005/Atom"><atom:entry><atom:id>tag:fixture.edu,2028:event:4</atom:id>
     <atom:title>Prefixed Atom Hackathon</atom:title><atom:startDate>2028-01-06</atom:startDate>
-    <atom:link rel="alternate" href="https://fixture.edu/events/prefixed-atom-hacks" /></atom:entry></atom:feed>`;
+    <atom:link rel="self" href="${feedUrl}" /><atom:link rel="alternate" href="https://fixture.edu/events/prefixed-atom-hacks" /></atom:entry></atom:feed>`;
   const prefixedResult = parseCampusSyndication(prefixedAtom, {
     id: config.id, state: config.state, timeZone: config.timeZone, sourceUrl: feedUrl,
   }, range);
