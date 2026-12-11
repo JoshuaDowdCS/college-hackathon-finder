@@ -388,8 +388,14 @@ function syndicationLink(block) {
   const links = /<((?:[\w.-]+:)?link)\b([^>]*?)(?:\/\s*>|>([\s\S]*?)<\/\1\s*>)/gi;
   for (const match of block.matchAll(links)) {
     const attrs = attributes(`<${match[1]} ${match[2]}>`);
-    const rel = attrs.get('rel')?.trim().toLowerCase();
-    if (rel && rel !== 'alternate' && !rel.endsWith('/alternate') && !rel.endsWith('#alternate')) continue;
+    const rel = attrs.get('rel')?.trim();
+    if (attrs.has('rel') && rel?.toLowerCase() !== 'alternate') {
+      let relation;
+      try { relation = new URL(rel); } catch { relation = null; }
+      if (!relation || relation.protocol !== 'http:' || relation.hostname !== 'www.iana.org' ||
+          relation.port || relation.username || relation.password ||
+          relation.pathname !== '/assignments/relation/alternate' || relation.search || relation.hash) continue;
+    }
     const value = attrs.get('href') || xmlText(match[3] ?? '');
     if (value) return value;
   }
